@@ -13,8 +13,57 @@ const PRIX_PRO = {
 };
 const SITE_URL = 'https://evidence-platform-pied.vercel.app';
 
+// Codes d'essai gratuit (décision du 15/12/2026), réglés dans Railway, sans
+// modifier le code : variable CODES_ESSAI = "CODE:jours:offre", plusieurs codes
+// séparés par des virgules. Exemple : "AMIS2027:21:pro_starter".
+// Avec un code valide : abonnement en période d'essai, sans carte bancaire,
+// annulé automatiquement à la fin de l'essai si aucune carte n'a été ajoutée.
+function lireCodesEssai() {
+  const codes = {};
+  for (const morceau of String(process.env.CODES_ESSAI || '').split(',')) {
+    const [code, jours, offre] = morceau.split(':').map((s) => (s || '').trim());
+    const nbJours = parseInt(jours, 10);
+    if (!code || !(nbJours > 0) || nbJours > 90) continue;
+    codes[code.toUpperCase()] = { jours: nbJours, offre: PRIX_PRO[offre] ? offre : null };
+  }
+  return codes;
+}
+
+const NOTION_HEADERS = () => ({
+  'Authorization': `Bearer ${process.env.NOTION_API_KEY}`,
+  'Notion-Version': '2022-06-28',
+  'Content-Type': 'application/json',
+});
+
+// Abonnement Stripe actif ou en période d'essai pour cet email ?
+async function abonnementEnCours(email) {
+  const Stripe = require('stripe');
+  const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+  const clients = await stripe.customers.list({ email, limit: 10 });
+  for (const c of clients.data) {
+    const subs = await stripe.subscriptions.list({ customer: c.id, status: 'all', limit: 10 });
+    if (subs.data.some((s) => ['active', 'trialing'].includes(s.status))) return true;
+  }
+  return false;
+}
+
 router.post('/subscribe', async (req, res) => {
-  const { companyName, siret, email, phone, address, offerId, subscriptionDate, cgvAcceptees } = req.body;
+  const { companyName, siret, phone, address, subscriptionDate, cgvAcceptees, codeEssai } = req.body;
+  // Email enregistré en minuscules : la connexion PRO le cherche ainsi
+  const email = String(req.body.email || '').toLowerCase().trim();
+  let offerId = req.body.offerId;
+
+  // Code d'essai : un code faux est refusé (jamais de bascule silencieuse vers le payant)
+  let essai = null;
+  const codeSaisi = String(codeEssai || '').trim().toUpperCase();
+  if (codeSaisi) {
+    essai = lireCodesEssai()[codeSaisi] || null;
+    if (!essai) {
+      return res.status(400).json({ error: 'Code d\'essai invalide.' });
+    }
+    if (essai.offre) offerId = essai.offre; // la formule est fixée par le code
+  }
+
   const priceId = PRIX_PRO[offerId];
 
   if (!priceId || !companyName || !siret || !email || !phone || !address) {
@@ -26,7 +75,22 @@ router.post('/subscribe', async (req, res) => {
   }
 
   try {
-    console.log('[ProSubscription] Nouvelle demande abonnement:', { companyName, offerId, email });
+    console.log('[ProSubscription] Nouvelle demande abonnement:', { companyName, offerId, email, essai: essai ? codeSaisi : null });
+
+    // Une seule fiche Notion par email : si elle existe, elle est mise à jour
+    // (sauf si un abonnement est déjà en cours, pour éviter de changer d'offre
+    // sans payer : le changement passe alors par l'espace PRO).
+    const existante = await axios.post(
+      `https://api.notion.com/v1/databases/${process.env.NOTION_PRO_DATABASE_ID}/query`,
+      { filter: { property: 'Email', email: { equals: email } } },
+      { headers: NOTION_HEADERS() }
+    );
+    const ficheExistante = existante.data.results?.[0] || null;
+    if (ficheExistante && (await abonnementEnCours(email))) {
+      return res.status(409).json({
+        error: 'Un abonnement est déjà en cours pour cet e-mail. Pour changer d\'offre, connectez-vous à votre espace PRO.',
+      });
+    }
 
     const stripeCustomerResponse = await axios.post(
       'https://api.stripe.com/v1/customers',
@@ -41,20 +105,32 @@ router.post('/subscribe', async (req, res) => {
 
     const customerId = stripeCustomerResponse.data.id;
 
+    const parametres = new URLSearchParams({
+      'payment_method_types[0]': 'card',
+      'line_items[0][price]': priceId,
+      'line_items[0][quantity]': '1',
+      mode: 'subscription',
+      customer: customerId,
+      success_url: `${SITE_URL}/dashboard?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${SITE_URL}/inscription`,
+      // Preuve de l'acceptation des CGV, conservée dans Stripe
+      'metadata[cgvAcceptees]': new Date().toISOString(),
+      'subscription_data[metadata][cgvAcceptees]': new Date().toISOString(),
+    });
+    if (essai) {
+      // Essai gratuit : pas de carte demandée, annulation automatique à la fin
+      parametres.append('subscription_data[trial_period_days]', String(essai.jours));
+      parametres.append('payment_method_collection', 'if_required');
+      parametres.append('subscription_data[trial_settings][end_behavior][missing_payment_method]', 'cancel');
+      parametres.append('subscription_data[metadata][codeEssai]', codeSaisi);
+    } else {
+      // Champ « Code promo » sur la page Stripe (codes créés dans Stripe)
+      parametres.append('allow_promotion_codes', 'true');
+    }
+
     const checkoutSessionResponse = await axios.post(
       'https://api.stripe.com/v1/checkout/sessions',
-      new URLSearchParams({
-        'payment_method_types[0]': 'card',
-        'line_items[0][price]': priceId,
-        'line_items[0][quantity]': '1',
-        mode: 'subscription',
-        customer: customerId,
-        success_url: `${SITE_URL}/dashboard?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${SITE_URL}/inscription`,
-        // Preuve de l'acceptation des CGV, conservée dans Stripe
-        'metadata[cgvAcceptees]': new Date().toISOString(),
-        'subscription_data[metadata][cgvAcceptees]': new Date().toISOString(),
-      }),
+      parametres,
       {
         headers: {
           'Authorization': `Bearer ${process.env.STRIPE_SECRET_KEY}`,
@@ -66,27 +142,33 @@ router.post('/subscribe', async (req, res) => {
     const checkoutUrl = checkoutSessionResponse.data.url;
     const sessionId = checkoutSessionResponse.data.id;
 
-    const notionPayload = {
-      parent: { database_id: process.env.NOTION_PRO_DATABASE_ID },
-      properties: {
-        'Nom entreprise': { title: [{ text: { content: companyName } }] },
-        'SIRET': { rich_text: [{ text: { content: siret } }] },
-        'Email': { email: email },
-        'Téléphone': { phone_number: phone },
-        'Adresse': { rich_text: [{ text: { content: address } }] },
-        'Offre': { select: { name: offerId } },
-        'Date souscription': { date: { start: subscriptionDate } },
-        'Statut': { select: { name: 'En attente paiement' } },
-        'Session stripe': { rich_text: [{ text: { content: sessionId } }] },
-      },
+    const proprietes = {
+      'Nom entreprise': { title: [{ text: { content: companyName } }] },
+      'SIRET': { rich_text: [{ text: { content: siret } }] },
+      'Email': { email: email },
+      'Téléphone': { phone_number: phone },
+      'Adresse': { rich_text: [{ text: { content: address } }] },
+      'Offre': { select: { name: offerId } },
+      'Date souscription': { date: { start: subscriptionDate } },
+      'Statut': { select: { name: essai ? 'Essai gratuit' : 'En attente paiement' } },
+      'Session stripe': { rich_text: [{ text: { content: sessionId } }] },
     };
 
-    await axios.post('https://api.notion.com/v1/pages', notionPayload, {
-      headers: {
-        'Authorization': `Bearer ${process.env.NOTION_API_KEY}`,
-        'Notion-Version': '2022-06-28',
-      },
-    });
+    if (ficheExistante) {
+      await axios.patch(`https://api.notion.com/v1/pages/${ficheExistante.id}`, { properties: proprietes }, {
+        headers: NOTION_HEADERS(),
+      });
+    } else {
+      await axios.post('https://api.notion.com/v1/pages', {
+        parent: { database_id: process.env.NOTION_PRO_DATABASE_ID },
+        properties: proprietes,
+      }, {
+        headers: {
+          'Authorization': `Bearer ${process.env.NOTION_API_KEY}`,
+          'Notion-Version': '2022-06-28',
+        },
+      });
+    }
 
     res.json({ success: true, checkoutUrl, sessionId });
 
