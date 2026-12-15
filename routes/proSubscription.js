@@ -105,42 +105,64 @@ router.post('/subscribe', async (req, res) => {
 
     const customerId = stripeCustomerResponse.data.id;
 
-    const parametres = new URLSearchParams({
-      'payment_method_types[0]': 'card',
-      'line_items[0][price]': priceId,
-      'line_items[0][quantity]': '1',
-      mode: 'subscription',
-      customer: customerId,
-      success_url: `${SITE_URL}/dashboard?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${SITE_URL}/inscription`,
-      // Preuve de l'acceptation des CGV, conservée dans Stripe
-      'metadata[cgvAcceptees]': new Date().toISOString(),
-      'subscription_data[metadata][cgvAcceptees]': new Date().toISOString(),
-    });
+    let checkoutUrl;
+    let sessionId;
+
     if (essai) {
-      // Essai gratuit : pas de carte demandée, annulation automatique à la fin
-      parametres.append('subscription_data[trial_period_days]', String(essai.jours));
-      parametres.append('payment_method_collection', 'if_required');
-      parametres.append('subscription_data[trial_settings][end_behavior][missing_payment_method]', 'cancel');
-      parametres.append('subscription_data[metadata][codeEssai]', codeSaisi);
+      // Essai gratuit : l'abonnement d'essai est créé directement chez Stripe,
+      // sans page de paiement (Stripe y afficherait « puis 49 € par mois »).
+      // Pas de carte : il est annulé automatiquement à la fin de l'essai.
+      const abonnementEssai = await axios.post(
+        'https://api.stripe.com/v1/subscriptions',
+        new URLSearchParams({
+          customer: customerId,
+          'items[0][price]': priceId,
+          trial_period_days: String(essai.jours),
+          'trial_settings[end_behavior][missing_payment_method]': 'cancel',
+          // Preuve de l'acceptation des CGV, conservée dans Stripe
+          'metadata[cgvAcceptees]': new Date().toISOString(),
+          'metadata[codeEssai]': codeSaisi,
+        }),
+        {
+          headers: {
+            'Authorization': `Bearer ${process.env.STRIPE_SECRET_KEY}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+        }
+      );
+      sessionId = abonnementEssai.data.id;
+      // L'agent arrive directement sur la connexion PRO
+      checkoutUrl = `${SITE_URL}/login?essai=1`;
     } else {
-      // Champ « Code promo » sur la page Stripe (codes créés dans Stripe)
-      parametres.append('allow_promotion_codes', 'true');
+      const parametres = new URLSearchParams({
+        'payment_method_types[0]': 'card',
+        'line_items[0][price]': priceId,
+        'line_items[0][quantity]': '1',
+        mode: 'subscription',
+        customer: customerId,
+        success_url: `${SITE_URL}/dashboard?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${SITE_URL}/inscription`,
+        // Preuve de l'acceptation des CGV, conservée dans Stripe
+        'metadata[cgvAcceptees]': new Date().toISOString(),
+        'subscription_data[metadata][cgvAcceptees]': new Date().toISOString(),
+        // Champ « Code promo » sur la page Stripe (codes créés dans Stripe)
+        allow_promotion_codes: 'true',
+      });
+
+      const checkoutSessionResponse = await axios.post(
+        'https://api.stripe.com/v1/checkout/sessions',
+        parametres,
+        {
+          headers: {
+            'Authorization': `Bearer ${process.env.STRIPE_SECRET_KEY}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+        }
+      );
+
+      checkoutUrl = checkoutSessionResponse.data.url;
+      sessionId = checkoutSessionResponse.data.id;
     }
-
-    const checkoutSessionResponse = await axios.post(
-      'https://api.stripe.com/v1/checkout/sessions',
-      parametres,
-      {
-        headers: {
-          'Authorization': `Bearer ${process.env.STRIPE_SECRET_KEY}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-      }
-    );
-
-    const checkoutUrl = checkoutSessionResponse.data.url;
-    const sessionId = checkoutSessionResponse.data.id;
 
     const proprietes = {
       'Nom entreprise': { title: [{ text: { content: companyName } }] },
