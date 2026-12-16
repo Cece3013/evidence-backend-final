@@ -299,24 +299,33 @@ async function fabriquerVideo({ format = 'vertical', elements = [], marque = {},
   const ff = spawn(FFMPEG, [
     '-y', '-loglevel', 'error',
     '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${fmt.W}x${fmt.H}`, '-r', String(FPS), '-i', '-',
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+    // Réglages économes en mémoire (serveur Railway) : peu de fils et d'images en avance
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-threads', '1',
+    '-tune', 'zerolatency', '-x264-params', 'ref=2',
+    '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
     fichier,
   ]);
   let erreurs = '';
   ff.stderr.on('data', (d) => { erreurs += d.toString(); });
   const fini = new Promise((ok, ko) => {
     ff.on('error', ko);
-    ff.on('close', (code) => (code === 0 ? ok() : ko(new Error(`ffmpeg (${code}) : ${erreurs.slice(-500)}`))));
+    ff.on('close', (code, signal) => (code === 0 ? ok() : ko(new Error(
+      `ffmpeg arrêté (code ${code}, signal ${signal || 'aucun'})${signal === 'SIGKILL' ? ' — probablement mémoire insuffisante' : ''} : ${erreurs.slice(-500)}`
+    ))));
   });
   let erreurEcriture = null;
   ff.stdin.on('error', (e) => { erreurEcriture = e; });
   fini.catch(() => {}); // l'erreur éventuelle est relevée plus bas
+  // Écrit une image et attend qu'elle soit transmise à ffmpeg : le tampon peut
+  // ensuite être réutilisé pour l'image suivante (économie de mémoire).
   const ecrire = (buf) => {
     if (erreurEcriture) return Promise.reject(erreurEcriture);
-    if (ff.stdin.write(buf)) return Promise.resolve();
-    // Attend que ffmpeg ait absorbé les images (ou s'arrête sur erreur)
-    return new Promise((ok, ko) => { ff.stdin.once('drain', ok); fini.catch(ko); });
+    return new Promise((ok, ko) => {
+      ff.stdin.write(buf, (err) => (err ? ko(err) : ok()));
+      fini.catch(ko);
+    });
   };
+  const tampon = Buffer.alloc(fmt.W * fmt.H * 3); // image en cours de composition
 
   try {
     let dernier = null;
@@ -349,11 +358,12 @@ async function fabriquerVideo({ format = 'vertical', elements = [], marque = {},
           const p = ease((t - DUREES.avant) / DUREES.rideau);
           const xr = Math.round(fmt.box.w * p);
           const calque = p > 0.5 ? calqueAp : calqueAv;
-          const cadre = Buffer.from(calque);
+          const cadre = tampon;
+          calque.copy(cadre);
           poserPhoto(cadre, calque, fmt, pAv, decalage(pAv, fmt.box, prog), pAp, decalage(pAp, fmt.box, prog), xr, coins);
           if (i === 0) await fondu(cadre);
           await ecrire(cadre);
-          dernier = cadre;
+          if (i === n - 1) dernier = Buffer.from(cadre); // gardée pour le fondu suivant
         }
       } else {
         const b = await chargerImage(el.image);
@@ -367,11 +377,12 @@ async function fabriquerVideo({ format = 'vertical', elements = [], marque = {},
         );
         const n = Math.round(DUREES.photo * FPS);
         for (let i = 0; i < n; i++) {
-          const cadre = Buffer.from(calque);
+          const cadre = tampon;
+          calque.copy(cadre);
           poserPhoto(cadre, calque, fmt, ph, decalage(ph, fmt.box, i / n), null, null, 0, coins);
           if (i === 0) await fondu(cadre);
           await ecrire(cadre);
-          dernier = cadre;
+          if (i === n - 1) dernier = Buffer.from(cadre); // gardée pour le fondu suivant
         }
       }
     }
