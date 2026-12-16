@@ -76,7 +76,7 @@ function construireElements(photos) {
   const typeDe = (p) => p.properties['Type']?.select?.name;
   const url = (p) => p.properties['URL photo']?.url;
   const piece = (p) => p.properties['Pièce']?.select?.name || '';
-  const valide = (p) => ['Validé', 'Envoyé'].includes(p.properties['Statut']?.select?.name);
+  const valide = (p) => ['Validé', 'Envoyé'].includes(p.properties['Statut']?.select?.name) || p.properties['Validé']?.checkbox === true;
 
   const avants = photos.filter((p) => typeDe(p) === 'Avant' && url(p)).sort(parDate);
   const apres = photos.filter((p) => typeDe(p) === 'Après' && valide(p) && url(p)).sort(parDate);
