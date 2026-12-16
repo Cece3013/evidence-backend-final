@@ -282,14 +282,21 @@ async function nettoyerAnciennesVideos() {
   dernierNettoyage = Date.now();
   const limite = new Date(Date.now() - DUREE_CONSERVATION_JOURS * 24 * 3600 * 1000).toISOString().slice(0, 10);
   for (const source of SOURCES) {
-    const anciens = await queryAll(source.base(), {
+    let anciens = [];
+    try {
+      anciens = await queryAll(source.base(), {
       filter: {
         and: [
           { property: 'Statut vidéo', select: { equals: 'Prête' } },
           { property: 'Date vidéo', date: { before: limite } },
         ],
       },
-    });
+      });
+    } catch (err) {
+      // Une base mal configurée ne doit pas bloquer la fabrication des vidéos
+      console.error(`[VideoJob] Nettoyage ${source.type} impossible :`, err.response?.data?.message || err.message);
+      continue;
+    }
     for (const dossier of anciens) {
       const prefixe = prefixeVideo(source, dossier);
       try {
