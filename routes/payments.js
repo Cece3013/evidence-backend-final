@@ -278,6 +278,24 @@ router.post('/verifier-photo', verificationLimiter, async (req, res) => {
 
 // Vérifie les photos d'une commande de bien vide avant de créer le paiement.
 // Retourne null si tout est bon, sinon un message d'erreur pour le client.
+// Photos complémentaires de la vidéo : uniquement avec le pack Vente accélérée,
+// 10 photos au plus en tout (photos de la commande comprises), envoyées sur NOTRE Cloudinary
+const MAX_PHOTOS_VIDEO = 10;
+function erreurPhotosVideo(photosVideo, nbPhotos, videoDemandee) {
+  if (!Array.isArray(photosVideo)) return 'Photos complémentaires invalides.';
+  if (photosVideo.length === 0) return null;
+  if (!videoDemandee) return 'Les photos complémentaires sont réservées au pack Vente accélérée.';
+  const places = Math.max(0, MAX_PHOTOS_VIDEO - nbPhotos);
+  if (photosVideo.length > places) {
+    return `La vidéo compte 10 photos au maximum : ${places} photo(s) complémentaire(s) possible(s).`;
+  }
+  const prefixe = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/`;
+  if (photosVideo.some((u) => typeof u !== 'string' || !u.startsWith(prefixe))) {
+    return 'Photo complémentaire invalide : merci de la renvoyer.';
+  }
+  return null;
+}
+
 function erreurPhotosBienVide(photos, formula, options) {
   const supplementaires = options
     .filter((o) => o.id === 'photo_supplementaire')
@@ -311,7 +329,7 @@ function erreurPhotosBienVide(photos, formula, options) {
 // Crée la commande dans Notion, puis redirige vers Stripe Checkout (parcours web)
 router.post('/create-checkout', async (req, res) => {
   try {
-    const { formulaId, options = [], clientEmail, metadata = {}, photos = [], cgvAcceptees } = req.body;
+    const { formulaId, options = [], clientEmail, metadata = {}, photos = [], cgvAcceptees, photosVideo = [] } = req.body;
     const formula = FORMULA_PRICES[formulaId];
     if (!formula) {
       return res.status(400).json({ error: 'Formule inconnue.' });
@@ -340,6 +358,12 @@ router.post('/create-checkout', async (req, res) => {
       if (erreur) return res.status(400).json({ error: erreur });
     }
 
+    // Vidéo Avant / Après : incluse dans le pack Vente accélérée (décision du 21/11/2026),
+    // avec jusqu'à 10 photos au total, dont des photos complémentaires sans transformation
+    const videoDemandee = Array.isArray(options) && options.some((o) => o?.id === 'pack_vente_acceleree');
+    const erreurVideo = erreurPhotosVideo(photosVideo, photos.length, videoDemandee);
+    if (erreurVideo) return res.status(400).json({ error: erreurVideo });
+
     // Code secret du lien de suivi : 32 caractères aléatoires, impossible à deviner
     const suiviCode = crypto.randomBytes(16).toString('hex');
 
@@ -358,6 +382,7 @@ router.post('/create-checkout', async (req, res) => {
           "Date de commande": { date: { start: new Date().toISOString() } },
           "Paiement réussi": { checkbox: false },
           "Code suivi": { rich_text: [{ text: { content: suiviCode } }] },
+          ...(videoDemandee ? { "Vidéo demandée": { checkbox: true } } : {}),
         },
       },
       { headers: NOTION_HEADERS }
@@ -425,7 +450,27 @@ router.post('/create-checkout', async (req, res) => {
       );
     }
 
-    console.log(`[Payments] Commande créée dans Notion — ${referenceDossier} — ${photos.length} photo(s)`);
+    // 3 bis. Photos complémentaires de la vidéo : montrées telles quelles, jamais
+    // transformées (type « Complément vidéo » : ignoré par le générateur et la validation)
+    for (const url of (videoDemandee ? photosVideo : [])) {
+      await axios.post(
+        'https://api.notion.com/v1/pages',
+        {
+          parent: { database_id: process.env.NOTION_PHOTOS_DATABASE_ID },
+          properties: {
+            "Titre": { title: [{ text: { content: `${metadata.clientName || '—'} — Complément vidéo — ${referenceDossier}` } }] },
+            "Nom du Client": { relation: [{ id: clientPageId }] },
+            "Type": { select: { name: 'Complément vidéo' } },
+            "URL photo": { url },
+            "Statut": { select: { name: 'En attente' } },
+            "Type de prestation": { select: { name: isHabite ? 'Bien habité' : 'Bien vide' } },
+          },
+        },
+        { headers: NOTION_HEADERS }
+      );
+    }
+
+    console.log(`[Payments] Commande créée dans Notion — ${referenceDossier} — ${photos.length} photo(s)${videoDemandee ? ` — vidéo (+${photosVideo.length} complément(s))` : ''}`);
 
     // 4. Session Stripe Checkout
     const session = await stripe.checkout.sessions.create({
@@ -560,7 +605,7 @@ router.get('/suivi/:reference', async (req, res) => {
         valide: pp["Validé"]?.checkbox === true,
       };
       if (pp["Type"]?.select?.name === 'Après') apres.push(item);
-      else avant.push(item);
+      else if (pp["Type"]?.select?.name !== 'Complément vidéo') avant.push(item);
     }
 
     const apresValidees = apres.filter((p) => p.valide);
@@ -591,6 +636,11 @@ router.get('/suivi/:reference', async (req, res) => {
       photosApres: pretALivrer && !isHabite ? apresValidees.map((p) => ({ url: p.url, piece: p.piece })) : [],
       rapportPdf: pretALivrer && isHabite ? rapportPdf : null,
       nbPhotosAttendues: avant.length,
+      // Vidéo Avant / Après (pack Vente accélérée) : liens quand elle est prête
+      videoDemandee: props["Vidéo demandée"]?.checkbox === true,
+      video: props["Statut vidéo"]?.select?.name === 'Prête'
+        ? { verticale: props["Vidéo verticale"]?.url || null, horizontale: props["Vidéo horizontale"]?.url || null }
+        : null,
     });
   } catch (err) {
     console.error('[Payments] Erreur suivi:', err.response?.data || err.message);
