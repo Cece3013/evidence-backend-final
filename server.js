@@ -90,6 +90,7 @@ app.use((err, req, res, next) => {
 
 const { runValidationCheck } = require('./routes/validationJob');
 const { runGenerateurCheck } = require('./routes/generateurJob');
+const { runVideoCheck } = require('./routes/videoJob');
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
@@ -102,6 +103,10 @@ app.listen(PORT, () => {
   // variable Railway GENERATEUR_ACTIF n'est pas égale à "true"
   setInterval(runGenerateurCheck, 2 * 60 * 1000);
   setTimeout(runGenerateurCheck, 30 * 1000);
+  // Vidéos Avant / Après des dossiers livrés, toutes les 5 minutes (arrêt possible :
+  // variable Railway VIDEO_ACTIVE = "false")
+  setInterval(runVideoCheck, 5 * 60 * 1000);
+  setTimeout(runVideoCheck, 90 * 1000);
 });
 
 module.exports = app;
