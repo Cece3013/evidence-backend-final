@@ -103,15 +103,31 @@ async function trouverAbonnement(email) {
   return res.data.results[0] || null;
 }
 
-// Abonnement Stripe actif (ou en période d'essai) pour cet email
-async function abonnementActif(email) {
+// État de l'abonnement Stripe pour cet email :
+//  'actif'  → abonnement payé ou essai gratuit en cours
+//  'impaye' → dernier paiement en échec, Stripe retente le prélèvement (accès suspendu)
+//  'inactif'→ aucun abonnement en cours
+async function etatAbonnement(email) {
   const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
   const clients = await stripe.customers.list({ email, limit: 10 });
+  let impaye = false;
   for (const c of clients.data) {
     const subs = await stripe.subscriptions.list({ customer: c.id, status: 'all', limit: 10 });
-    if (subs.data.some((s) => ['active', 'trialing'].includes(s.status))) return true;
+    if (subs.data.some((s) => ['active', 'trialing'].includes(s.status))) return 'actif';
+    if (subs.data.some((s) => ['past_due', 'unpaid', 'incomplete'].includes(s.status))) impaye = true;
   }
-  return false;
+  return impaye ? 'impaye' : 'inactif';
+}
+
+// Abonnement Stripe actif (ou en période d'essai) pour cet email
+async function abonnementActif(email) {
+  return (await etatAbonnement(email)) === 'actif';
+}
+
+function messageAccesRefuse(etat) {
+  return etat === 'impaye'
+    ? "Votre dernier paiement n'a pas abouti. Mettez à jour votre moyen de paiement dans Facturation pour retrouver l'accès."
+    : "Votre abonnement n'est pas actif. Vérifiez votre facturation.";
 }
 
 // Ce qui a déjà été utilisé ce mois-ci (mois calendaire) par cet abonnement :
@@ -258,8 +274,9 @@ router.post('/create', async (req, res) => {
     const subPage = await trouverAbonnement(decoded.email);
     if (!subPage) return res.status(404).json({ error: 'Abonnement non trouvé.' });
 
-    if (!(await abonnementActif(decoded.email))) {
-      return res.status(403).json({ error: "Votre abonnement n'est pas actif. Vérifiez votre facturation." });
+    const etat = await etatAbonnement(decoded.email);
+    if (etat !== 'actif') {
+      return res.status(403).json({ error: messageAccesRefuse(etat), etatAbonnement: etat });
     }
 
     const q = await quotaDe(subPage);
@@ -395,8 +412,9 @@ router.post('/acheter-photos', async (req, res) => {
   try {
     const subPage = await trouverAbonnement(decoded.email);
     if (!subPage) return res.status(404).json({ error: 'Abonnement non trouvé.' });
-    if (!(await abonnementActif(decoded.email))) {
-      return res.status(403).json({ error: "Votre abonnement n'est pas actif. Vérifiez votre facturation." });
+    const etat = await etatAbonnement(decoded.email);
+    if (etat !== 'actif') {
+      return res.status(403).json({ error: messageAccesRefuse(etat), etatAbonnement: etat });
     }
 
     const offre = subPage.properties['Offre']?.select?.name || 'pro_starter';
