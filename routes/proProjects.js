@@ -64,6 +64,9 @@ const VIDEOS_PAR_MOIS = {
   pro_agency: 10,
 };
 const MAX_PHOTOS_VIDEO = 10; // photos du projet + photos complémentaires
+// Pièces proposées pour les photos complémentaires (titre affiché dans la vidéo)
+const PIECES_COMPLEMENT = ['facade', 'jardin', 'balcon_terrasse', 'vue', 'piscine', 'entree', 'salon',
+  'salle_a_manger', 'cuisine', 'chambre', 'salle_bain', 'bureau', 'garage', 'autre'];
 
 const FAMILLES_STYLE = ['A', 'B', 'C', 'D', 'E'];
 const ETATS_CUISINE_AVEC_CHOIX = ['CUISINE_EXISTANTE_PRESENTABLE', 'CUISINE_EXISTANTE_DATEE'];
@@ -229,7 +232,7 @@ function erreurPhotosVideo(photosVideo, video, nbPhotos) {
 // ─── POST /api/pro/projects/create ──────────────────────────────────────────
 // Corps : { projectName, typeBien: 'vide' | 'habite',
 //           photos: [{ url, roomType, verification?, jeton?, choixCuisine? }],
-//           video?: boolean, photosVideo?: [{ url }] }
+//           video?: boolean, photosVideo?: [{ url, piece? }] }
 // Sans « video » (ancienne version du site), aucune vidéo n'est demandée.
 router.post('/create', async (req, res) => {
   const decoded = verifyToken(req);
@@ -342,20 +345,26 @@ router.post('/create', async (req, res) => {
     // 3. Photos complémentaires de la vidéo : utilisées telles quelles (pas de
     //    « Statut génération », donc jamais envoyées au générateur)
     for (let i = 0; i < complements.length; i++) {
-      await axios.post(
-        'https://api.notion.com/v1/pages',
-        {
-          parent: { database_id: process.env.NOTION_PHOTOS_PRO_DATABASE_ID },
-          properties: {
-            'Titre': { title: [{ text: { content: `${nom} — Complément vidéo ${i + 1}` } }] },
-            'Projet': { relation: [{ id: projetId }] },
-            'Type': { select: { name: 'Complément vidéo' } },
-            'URL photo': { url: complements[i].url },
-            'Statut': { select: { name: 'En attente' } },
-          },
-        },
-        { headers: NOTION_HEADERS }
-      );
+      const c = complements[i];
+      const piece = PIECES_COMPLEMENT.includes(c.piece) && c.piece !== 'autre' ? c.piece : null;
+      const properties = {
+        'Titre': { title: [{ text: { content: `${nom} — Complément vidéo ${i + 1}` } }] },
+        'Projet': { relation: [{ id: projetId }] },
+        'Type': { select: { name: 'Complément vidéo' } },
+        'URL photo': { url: c.url },
+        'Statut': { select: { name: 'En attente' } },
+      };
+      const parent = { database_id: process.env.NOTION_PHOTOS_PRO_DATABASE_ID };
+      try {
+        await axios.post('https://api.notion.com/v1/pages',
+          { parent, properties: piece ? { ...properties, 'Pièce': { select: { name: piece } } } : properties },
+          { headers: NOTION_HEADERS });
+      } catch (err) {
+        // Pièce refusée par Notion : la photo est enregistrée sans titre plutôt que de bloquer le projet
+        if (!piece || err.response?.status !== 400) throw err;
+        console.error('[ProProjects] Pièce du complément refusée par Notion, enregistrée sans pièce:', err.response?.data?.message);
+        await axios.post('https://api.notion.com/v1/pages', { parent, properties }, { headers: NOTION_HEADERS });
+      }
     }
 
     console.log(`[ProProjects] Projet créé — ${nom} — ${typeBien} — ${photos.length} photo(s)` +
