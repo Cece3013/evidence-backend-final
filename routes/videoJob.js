@@ -26,6 +26,8 @@ const { fabriquerVideo, MAX_ELEMENTS, MENTION_AMENAGEMENT } = require('./videoMo
 
 const SITE_URL = 'https://evidence-platform-pied.vercel.app';
 const MENTION_RENOVATION = 'Projection de rénovation – travaux non inclus';
+// Bien habité : pièce rangée et mise en valeur, sans nouveaux meubles (choix du 17/12/2026)
+const MENTION_HABITE = 'Mise en valeur virtuelle';
 const DUREE_CONSERVATION_JOURS = 183; // environ 6 mois
 const BLOCAGE_MINUTES = 30;
 const LOGO_EVIDENCE = path.join(__dirname, '..', 'logo-evidence-video.png');
@@ -110,7 +112,8 @@ function construireElements(photos, { habite = false } = {}) {
     for (const ap of apres) {
       const p = piece(ap);
       const avantPiece = avants.find((x) => piece(x) === p);
-      elements.push({ type: 'photo', titre: nomPiece(p), image: url(ap), mention: mentionPour(avantPiece, p) });
+      const m = mentionPour(avantPiece, p);
+      elements.push({ type: 'photo', titre: nomPiece(p), image: url(ap), mention: m === MENTION_RENOVATION ? m : MENTION_HABITE });
     }
     for (const c of complements) elements.push({ type: 'photo', titre: titreComplement(c), image: url(c) });
     return elements.slice(0, MAX_ELEMENTS);
