@@ -24,6 +24,8 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const axios = require('axios');
 const sharp = require('sharp');
+// Économie de mémoire : sharp ne garde pas les photos déjà traitées en cache
+sharp.cache(false);
 const fontkit = require('@pdf-lib/fontkit');
 
 let FFMPEG = 'ffmpeg';
@@ -38,7 +40,7 @@ const OR_RGB = [176, 141, 87];
 const MENTION_AMENAGEMENT = "Projection virtuelle d'aménagement";
 
 // Mise en page de chaque format (en pixels)
-const FORMATS = {
+const FORMATS_1080P = {
   vertical: {
     W: 1080, H: 1920,
     box: { x: 40, y: 330, w: 1000, h: 1180 },
@@ -54,6 +56,22 @@ const FORMATS = {
     carte: { marqueY: 280, marqueTaille: 92, lignesY: 660, ligneTaille: 38, logoH: 300 },
   },
 };
+
+// Qualité vidéo : 720p par défaut (tient dans la mémoire du plan Railway Free).
+// Pour repasser en 1080p (plan Hobby) : variable Railway VIDEO_1080P = true
+const VIDEO_1080P = process.env.VIDEO_1080P === 'true';
+function reduireFormat(f, k) {
+  const out = {};
+  for (const [cle, v] of Object.entries(f)) {
+    if (typeof v === 'number') out[cle] = (cle === 'W' || cle === 'H') ? Math.round(v * k / 2) * 2 : Math.round(v * k);
+    else if (v && typeof v === 'object') out[cle] = reduireFormat(v, k);
+    else out[cle] = v;
+  }
+  return out;
+}
+const FORMATS = VIDEO_1080P
+  ? FORMATS_1080P
+  : { vertical: reduireFormat(FORMATS_1080P.vertical, 2 / 3), horizontal: reduireFormat(FORMATS_1080P.horizontal, 2 / 3) };
 
 // ─── Police et texte ─────────────────────────────────────────────────────────
 const CHEMIN_POLICE = path.join(__dirname, '..', 'GlacialIndifference-Regular.otf');
@@ -99,10 +117,20 @@ function tailleAjustee(texte, taille, largeurMax, ratioEspacement = 0) {
 }
 
 // ─── Images ──────────────────────────────────────────────────────────────────
+// Côté maximal des photos téléchargées pour la vidéo (la vidéo fait au plus 1920 px)
+const COTE_MAX = VIDEO_1080P ? 2000 : 1400;
+
+/** Photo Cloudinary : on demande directement une version réduite, plus légère à charger. */
+function urlReduite(url) {
+  const u = String(url);
+  if (!/^https:\/\/res\.cloudinary\.com\/[^/]+\/image\/upload\//.test(u)) return u;
+  return u.replace('/image/upload/', `/image/upload/c_limit,w_${COTE_MAX},h_${COTE_MAX}/`);
+}
+
 async function chargerImage(source) {
   if (!source) return null;
   if (Buffer.isBuffer(source)) return source;
-  const res = await axios.get(String(source), { responseType: 'arraybuffer', timeout: 60000 });
+  const res = await axios.get(urlReduite(source), { responseType: 'arraybuffer', timeout: 60000 });
   return Buffer.from(res.data);
 }
 
@@ -257,8 +285,7 @@ function poserPhoto(cadre, calque, fmt, photoA, posA, photoB, posB, xr, coins) {
   }
 }
 
-function melanger(a, b, t) {
-  const out = Buffer.allocUnsafe(a.length);
+function melanger(a, b, t, out = Buffer.allocUnsafe(a.length)) {
   const u = 1 - t;
   for (let i = 0; i < a.length; i++) out[i] = (a[i] * u + b[i] * t + 0.5) | 0;
   return out;
@@ -326,12 +353,14 @@ async function fabriquerVideo({ format = 'vertical', elements = [], marque = {},
     });
   };
   const tampon = Buffer.alloc(fmt.W * fmt.H * 3); // image en cours de composition
+  const tamponFondu = Buffer.alloc(fmt.W * fmt.H * 3); // image de fondu (réutilisée)
+  const memoire = Buffer.alloc(fmt.W * fmt.H * 3); // dernière image d'une séquence (réutilisée)
 
   try {
     let dernier = null;
     const fondu = async (suivant) => {
       if (!dernier) return;
-      for (let j = 1; j <= DUREES.fondu; j++) await ecrire(melanger(dernier, suivant, j / (DUREES.fondu + 1)));
+      for (let j = 1; j <= DUREES.fondu; j++) await ecrire(melanger(dernier, suivant, j / (DUREES.fondu + 1), tamponFondu));
     };
 
     // 1. Ouverture (fondu depuis la couleur crème)
@@ -339,7 +368,7 @@ async function fabriquerVideo({ format = 'vertical', elements = [], marque = {},
     const fondCreme = Buffer.alloc(fmt.W * fmt.H * 3);
     for (let i = 0; i < fondCreme.length; i += 3) { fondCreme[i] = CREME_RGB[0]; fondCreme[i + 1] = CREME_RGB[1]; fondCreme[i + 2] = CREME_RGB[2]; }
     const nOuv = Math.round(DUREES.ouverture * FPS);
-    for (let i = 0; i < nOuv; i++) await ecrire(i < 12 ? melanger(fondCreme, cOuv, (i + 1) / 13) : cOuv);
+    for (let i = 0; i < nOuv; i++) await ecrire(i < 12 ? melanger(fondCreme, cOuv, (i + 1) / 13, tamponFondu) : cOuv);
     dernier = cOuv;
 
     // 2. Une séquence par élément
@@ -363,7 +392,7 @@ async function fabriquerVideo({ format = 'vertical', elements = [], marque = {},
           poserPhoto(cadre, calque, fmt, pAv, decalage(pAv, fmt.box, prog), pAp, decalage(pAp, fmt.box, prog), xr, coins);
           if (i === 0) await fondu(cadre);
           await ecrire(cadre);
-          if (i === n - 1) dernier = Buffer.from(cadre); // gardée pour le fondu suivant
+          if (i === n - 1) { cadre.copy(memoire); dernier = memoire; } // gardée pour le fondu suivant
         }
       } else {
         const b = await chargerImage(el.image);
@@ -382,7 +411,7 @@ async function fabriquerVideo({ format = 'vertical', elements = [], marque = {},
           poserPhoto(cadre, calque, fmt, ph, decalage(ph, fmt.box, i / n), null, null, 0, coins);
           if (i === 0) await fondu(cadre);
           await ecrire(cadre);
-          if (i === n - 1) dernier = Buffer.from(cadre); // gardée pour le fondu suivant
+          if (i === n - 1) { cadre.copy(memoire); dernier = memoire; } // gardée pour le fondu suivant
         }
       }
     }
