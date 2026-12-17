@@ -91,6 +91,7 @@ app.use((err, req, res, next) => {
 const { runValidationCheck } = require('./routes/validationJob');
 const { runGenerateurCheck } = require('./routes/generateurJob');
 const { runVideoCheck } = require('./routes/videoJob');
+const { runConservationCheck } = require('./routes/conservationJob');
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
@@ -107,6 +108,10 @@ app.listen(PORT, () => {
   // variable Railway VIDEO_ACTIVE = "false")
   setInterval(runVideoCheck, 5 * 60 * 1000);
   setTimeout(runVideoCheck, 90 * 1000);
+  // Conservation des données (3 ans) : une fois par jour, SIMULATION tant que la
+  // variable Railway PHOTOS_SUPPRESSION n'est pas égale à "active"
+  setInterval(runConservationCheck, 6 * 60 * 60 * 1000);
+  setTimeout(runConservationCheck, 10 * 60 * 1000);
 });
 
 module.exports = app;
