@@ -281,6 +281,14 @@ router.post('/verifier-photo', verificationLimiter, async (req, res) => {
 // Photos complémentaires de la vidéo : uniquement avec le pack Vente accélérée,
 // 10 photos au plus en tout (photos de la commande comprises), envoyées sur NOTRE Cloudinary
 const MAX_PHOTOS_VIDEO = 10;
+// Pièces proposées pour les photos complémentaires (titre affiché dans la vidéo)
+const PIECES_COMPLEMENT = ['facade', 'jardin', 'balcon_terrasse', 'vue', 'piscine', 'entree', 'salon',
+  'salle_a_manger', 'cuisine', 'chambre', 'salle_bain', 'bureau', 'garage', 'autre'];
+// Accepte l'ancien format (adresse seule) et le nouveau ({ url, piece })
+const normaliserComplement = (c) => (typeof c === 'string'
+  ? { url: c, piece: null }
+  : { url: c?.url, piece: PIECES_COMPLEMENT.includes(c?.piece) && c.piece !== 'autre' ? c.piece : null });
+
 function erreurPhotosVideo(photosVideo, nbPhotos, videoDemandee) {
   if (!Array.isArray(photosVideo)) return 'Photos complémentaires invalides.';
   if (photosVideo.length === 0) return null;
@@ -290,7 +298,7 @@ function erreurPhotosVideo(photosVideo, nbPhotos, videoDemandee) {
     return `La vidéo compte 10 photos au maximum : ${places} photo(s) complémentaire(s) possible(s).`;
   }
   const prefixe = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/`;
-  if (photosVideo.some((u) => typeof u !== 'string' || !u.startsWith(prefixe))) {
+  if (photosVideo.map(normaliserComplement).some(({ url: u }) => typeof u !== 'string' || !u.startsWith(prefixe))) {
     return 'Photo complémentaire invalide : merci de la renvoyer.';
   }
   return null;
@@ -452,22 +460,26 @@ router.post('/create-checkout', async (req, res) => {
 
     // 3 bis. Photos complémentaires de la vidéo : montrées telles quelles, jamais
     // transformées (type « Complément vidéo » : ignoré par le générateur et la validation)
-    for (const url of (videoDemandee ? photosVideo : [])) {
-      await axios.post(
-        'https://api.notion.com/v1/pages',
-        {
-          parent: { database_id: process.env.NOTION_PHOTOS_DATABASE_ID },
-          properties: {
-            "Titre": { title: [{ text: { content: `${metadata.clientName || '—'} — Complément vidéo — ${referenceDossier}` } }] },
-            "Nom du Client": { relation: [{ id: clientPageId }] },
-            "Type": { select: { name: 'Complément vidéo' } },
-            "URL photo": { url },
-            "Statut": { select: { name: 'En attente' } },
-            "Type de prestation": { select: { name: isHabite ? 'Bien habité' : 'Bien vide' } },
-          },
-        },
-        { headers: NOTION_HEADERS }
-      );
+    for (const { url, piece } of (videoDemandee ? photosVideo.map(normaliserComplement) : [])) {
+      const properties = {
+        "Titre": { title: [{ text: { content: `${metadata.clientName || '—'} — Complément vidéo — ${referenceDossier}` } }] },
+        "Nom du Client": { relation: [{ id: clientPageId }] },
+        "Type": { select: { name: 'Complément vidéo' } },
+        "URL photo": { url },
+        "Statut": { select: { name: 'En attente' } },
+        "Type de prestation": { select: { name: isHabite ? 'Bien habité' : 'Bien vide' } },
+      };
+      const parent = { database_id: process.env.NOTION_PHOTOS_DATABASE_ID };
+      try {
+        await axios.post('https://api.notion.com/v1/pages',
+          { parent, properties: piece ? { ...properties, "Pièce": { select: { name: piece } } } : properties },
+          { headers: NOTION_HEADERS });
+      } catch (err) {
+        // Pièce refusée par Notion : la photo est enregistrée sans titre plutôt que de bloquer la commande
+        if (!piece || err.response?.status !== 400) throw err;
+        console.error('[Payments] Pièce du complément refusée par Notion, enregistrée sans pièce:', err.response?.data?.message);
+        await axios.post('https://api.notion.com/v1/pages', { parent, properties }, { headers: NOTION_HEADERS });
+      }
     }
 
     console.log(`[Payments] Commande créée dans Notion — ${referenceDossier} — ${photos.length} photo(s)${videoDemandee ? ` — vidéo (+${photosVideo.length} complément(s))` : ''}`);
