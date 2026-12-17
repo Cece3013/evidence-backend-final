@@ -163,7 +163,7 @@ async function habillage(source, dossier) {
       habite,
       marque: { nom: 'Évidence', sousTitre: 'Home Staging', logo: fs.existsSync(LOGO_EVIDENCE) ? fs.readFileSync(LOGO_EVIDENCE) : null },
       ouverture,
-      fin: { lignes: [['Mettez en valeur votre bien', null, 1.15], ['evidence-homestaging.fr', '#B08D57']], mentionEvidence: false },
+      fin: { lignes: [['Mettez en valeur votre bien', null, 1.15], ['evidence-homestaging.fr', '#B08D57']], mentionEvidence: true },
       email: dossier.properties['Email']?.email || null,
       nomClient: texte(dossier.properties['Nom du Client']) || 'cher client',
     };
@@ -187,7 +187,8 @@ async function habillage(source, dossier) {
     marque: { nom: nomAgence, logo, afficherNom: true },
     ouverture,
     // « Réalisé avec Évidence » : Starter et Business, pas Agency (décision du 21/11/2026)
-    fin: { lignes, mentionEvidence: offre !== 'pro_agency' },
+    // 17/12/2026 : plus de « Réalisé avec Évidence » sur les vidéos PRO (logo et site de l'agence suffisent)
+    fin: { lignes, mentionEvidence: false },
     email: emailAgence,
     nomClient: nomAgence,
   };
