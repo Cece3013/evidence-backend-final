@@ -695,7 +695,10 @@ router.post('/billing-portal', async (req, res) => {
     const Stripe = require('stripe');
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
-    const { customer } = await findCustomerAndActiveSubscription(stripe, email);
+    // Client retrouvé quel que soit l'état de son abonnement : un client dont le
+    // paiement a échoué doit pouvoir mettre à jour sa carte pour régulariser.
+    let { customer } = await findCustomerAndActiveSubscription(stripe, email);
+    if (!customer) customer = (await clientsStripeParEmail(stripe, email))[0] || null;
     if (!customer) {
       return res.status(404).json({ error: 'Client Stripe non trouvé.' });
     }
