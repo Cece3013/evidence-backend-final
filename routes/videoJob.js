@@ -15,7 +15,8 @@
 // Elle ne fait que LIRE les photos : la génération, la validation et la livraison
 // des images ne sont pas modifiées. Pour refaire une vidéo : remettre
 // « Statut vidéo » sur « À faire » dans Notion.
-// Interrupteur : variable Railway VIDEO_ACTIVE = "false" pour tout arrêter.
+// Interrupteur : variable Railway VIDEO_ACTIVE = "false" pour arrêter la fabrication
+// (la suppression des vidéos de plus de 6 mois continue).
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -216,7 +217,8 @@ async function envoyerVideo(buffer, publicId) {
 }
 
 async function supprimerVideo(publicIdComplet) {
-  const params = { public_id: publicIdComplet, timestamp: Math.round(Date.now() / 1000) };
+  // invalidate : vide aussi le cache de Cloudinary, pour que l'ancien lien cesse de fonctionner
+  const params = { invalidate: 'true', public_id: publicIdComplet, timestamp: Math.round(Date.now() / 1000) };
   const form = new FormData();
   for (const [k, v] of Object.entries(params)) form.append(k, String(v));
   form.append('api_key', process.env.CLOUDINARY_API_KEY);
@@ -322,6 +324,33 @@ async function traiterDossier(source, dossier) {
 
 // ─── Suppression après 6 mois (une fois par jour) ────────────────────────────
 let dernierNettoyage = 0;
+// 2e passage : toute vidéo de plus de 6 mois encore présente sur Cloudinary est supprimée,
+// même si sa fiche Notion a disparu (dossier supprimé, données de test…).
+async function nettoyerCloudinary() {
+  const limite = Date.now() - DUREE_CONSERVATION_JOURS * 24 * 3600 * 1000;
+  const auth = { username: process.env.CLOUDINARY_API_KEY, password: process.env.CLOUDINARY_API_SECRET };
+  let cursor;
+  let supprimees = 0;
+  do {
+    const res = await axios.get(
+      `https://api.cloudinary.com/v1_1/${process.env.CLOUDINARY_CLOUD_NAME}/resources/video/upload`,
+      { auth, params: { prefix: 'evidence-homestaging/videos/', max_results: 500, ...(cursor ? { next_cursor: cursor } : {}) }, timeout: 60000 }
+    );
+    for (const r of res.data.resources || []) {
+      if (new Date(r.created_at).getTime() < limite) {
+        try {
+          await supprimerVideo(r.public_id);
+          supprimees += 1;
+        } catch (err) {
+          console.error('[VideoJob] Suppression Cloudinary impossible :', r.public_id, err.response?.data || err.message);
+        }
+      }
+    }
+    cursor = res.data.next_cursor;
+  } while (cursor);
+  if (supprimees) console.log(`[VideoJob] ${supprimees} vidéo(s) de plus de 6 mois supprimée(s) directement sur Cloudinary`);
+}
+
 async function nettoyerAnciennesVideos() {
   if (Date.now() - dernierNettoyage < 24 * 3600 * 1000) return;
   dernierNettoyage = Date.now();
@@ -359,13 +388,30 @@ async function nettoyerAnciennesVideos() {
       }
     }
   }
+  try {
+    await nettoyerCloudinary();
+  } catch (err) {
+    console.error('[VideoJob] Nettoyage Cloudinary impossible :', err.response?.data?.error?.message || err.message);
+  }
 }
 
 // ─── Passage ─────────────────────────────────────────────────────────────────
 let occupe = false;
 async function runVideoCheck() {
-  if (String(process.env.VIDEO_ACTIVE || '').toLowerCase() === 'false') return;
   if (occupe) return; // une seule fabrication à la fois
+  // Vidéo en pause (VIDEO_ACTIVE = false) : plus de fabrication, mais la suppression
+  // des vidéos de plus de 6 mois continue (engagement des CGV)
+  if (String(process.env.VIDEO_ACTIVE || '').toLowerCase() === 'false') {
+    occupe = true;
+    try {
+      await nettoyerAnciennesVideos();
+    } catch (err) {
+      console.error('[VideoJob] Erreur nettoyage :', err.response?.data || err.message);
+    } finally {
+      occupe = false;
+    }
+    return;
+  }
   occupe = true;
   try {
     const limiteBlocage = new Date(Date.now() - BLOCAGE_MINUTES * 60 * 1000).toISOString();
