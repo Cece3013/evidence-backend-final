@@ -1,7 +1,18 @@
 const express = require('express');
 const axios = require('axios');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+const multer = require('multer');
+const FormData = require('form-data');
 const router = express.Router();
+
+// Logo de l'agence (affiché sur ses vidéos) : PNG, JPG ou WebP, 5 Mo au plus
+const TYPES_LOGO = ['image/png', 'image/jpeg', 'image/webp'];
+const uploadLogo = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => cb(null, TYPES_LOGO.includes(file.mimetype)),
+});
 
 // Stockage temporaire des codes en mémoire (email -> { code, expiresAt })
 global.proAuthCodes = global.proAuthCodes || {};
@@ -178,6 +189,8 @@ router.get('/me', async (req, res) => {
         : 'PRO Agency',
       status: page['Statut']?.select?.name || '—',
       subscriptionDate: page['Date souscription']?.date?.start || '—',
+      logo: page['Logo']?.url || null,
+      website: page['Site web']?.rich_text?.[0]?.plain_text || '',
       cancelAtPeriodEnd,
       periodEnd,
     });
@@ -273,6 +286,8 @@ router.get('/projects', async (req, res) => {
       createdDate: p.properties['Date de création']?.date?.start || null,
       photosReceived: p.properties['Photos reçues']?.number || 0,
       photosDelivered: p.properties['Photos livrées']?.number || 0,
+      videoDemandee: p.properties['Vidéo demandée']?.checkbox === true,
+      statutVideo: p.properties['Statut vidéo']?.select?.name || null,
     }));
 
     res.json({ projects });
@@ -290,7 +305,7 @@ router.patch('/update', async (req, res) => {
   }
 
   const token = authHeader.split(' ')[1];
-  const { companyName, phone, address, siret } = req.body;
+  const { companyName, phone, address, siret, website } = req.body;
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'evidence-secret-temp');
@@ -313,6 +328,11 @@ router.patch('/update', async (req, res) => {
     if (phone) properties['Téléphone'] = { phone_number: phone };
     if (address) properties['Adresse'] = { rich_text: [{ text: { content: address } }] };
     if (siret) properties['SIRET'] = { rich_text: [{ text: { content: siret } }] };
+    // Site web affiché à la fin des vidéos (peut être vidé)
+    if (typeof website === 'string') {
+      const site = website.trim().slice(0, 200);
+      properties['Site web'] = { rich_text: site ? [{ text: { content: site } }] : [] };
+    }
 
     await axios.patch(
       `https://api.notion.com/v1/pages/${pageId}`,
@@ -327,6 +347,85 @@ router.patch('/update', async (req, res) => {
     res.status(401).json({ error: 'Erreur lors de la mise à jour.' });
   }
 });
+// ─── POST /api/pro/auth/logo ───────────────────────────────────────────────
+// Envoi du logo de l'agence (champ « logo » du formulaire). Il est stocké sur
+// Cloudinary et son adresse est notée dans la colonne « Logo » de l'abonnement.
+async function pageAbonnement(req) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  let decoded;
+  try {
+    decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET || 'evidence-secret-temp');
+  } catch {
+    return null;
+  }
+  const subRes = await axios.post(
+    `https://api.notion.com/v1/databases/${process.env.NOTION_PRO_DATABASE_ID}/query`,
+    { filter: { property: 'Email', email: { equals: decoded.email } } },
+    { headers: { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' } }
+  );
+  return subRes.data.results[0] || false;
+}
+
+router.post('/logo', (req, res) => {
+  uploadLogo.single('logo')(req, res, async (errUpload) => {
+    if (errUpload) {
+      return res.status(400).json({ error: errUpload.code === 'LIMIT_FILE_SIZE' ? 'Logo trop lourd (5 Mo au plus).' : "Envoi du logo impossible." });
+    }
+    if (!req.file) return res.status(400).json({ error: 'Choisissez une image PNG, JPG ou WebP.' });
+    try {
+      const page = await pageAbonnement(req);
+      if (page === null) return res.status(401).json({ error: 'Non authentifié.' });
+      if (!page) return res.status(404).json({ error: 'Abonnement non trouvé.' });
+
+      const params = { folder: 'evidence-homestaging/logos', timestamp: Math.round(Date.now() / 1000) };
+      const chaine = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&');
+      const form = new FormData();
+      form.append('file', req.file.buffer, { filename: req.file.originalname || 'logo' });
+      form.append('folder', params.folder);
+      form.append('timestamp', String(params.timestamp));
+      form.append('api_key', process.env.CLOUDINARY_API_KEY);
+      form.append('signature', crypto.createHash('sha1').update(chaine + process.env.CLOUDINARY_API_SECRET).digest('hex'));
+      const cloudRes = await axios.post(
+        `https://api.cloudinary.com/v1_1/${process.env.CLOUDINARY_CLOUD_NAME}/image/upload`,
+        form,
+        { headers: form.getHeaders(), maxBodyLength: Infinity }
+      );
+      const url = cloudRes.data.secure_url;
+
+      await axios.patch(
+        `https://api.notion.com/v1/pages/${page.id}`,
+        { properties: { 'Logo': { url } } },
+        { headers: { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' } }
+      );
+      console.log('[ProAuth] Logo mis à jour');
+      res.json({ success: true, logo: url });
+    } catch (err) {
+      console.error('[ProAuth] Erreur logo:', err.response?.data || err.message);
+      res.status(500).json({ error: "Erreur lors de l'envoi du logo." });
+    }
+  });
+});
+
+// ─── DELETE /api/pro/auth/logo ─────────────────────────────────────────────
+// Retire le logo : la vidéo affichera alors le nom de l'agence.
+router.delete('/logo', async (req, res) => {
+  try {
+    const page = await pageAbonnement(req);
+    if (page === null) return res.status(401).json({ error: 'Non authentifié.' });
+    if (!page) return res.status(404).json({ error: 'Abonnement non trouvé.' });
+    await axios.patch(
+      `https://api.notion.com/v1/pages/${page.id}`,
+      { properties: { 'Logo': { url: null } } },
+      { headers: { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' } }
+    );
+    res.json({ success: true });
+  } catch (err) {
+    console.error('[ProAuth] Erreur suppression logo:', err.response?.data || err.message);
+    res.status(500).json({ error: 'Erreur lors de la suppression du logo.' });
+  }
+});
+
 // ─── POST /api/pro/auth/change-plan ────────────────────────────────────────
 router.post('/change-plan', async (req, res) => {
   const authHeader = req.headers.authorization;
