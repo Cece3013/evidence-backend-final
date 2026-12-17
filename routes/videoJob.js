@@ -1,5 +1,8 @@
 // backend/routes/videoJob.js
 // Tâche « vidéo Avant / Après » (décisions du 21/11 et du 15/12/2026).
+// 17/12/2026 : bien habité → uniquement les photos valorisées (pas d'avant / après),
+// ouverture « Visite en images » ; nom de l'agence mis en valeur (PRO) ;
+// pièce choisie pour les photos complémentaires.
 //
 // Toutes les 5 minutes, elle cherche dans Notion UN dossier livré dont la vidéo
 // est demandée et pas encore faite :
@@ -53,9 +56,19 @@ const NOMS_PIECES = {
   chambre_enfant: 'Chambre enfant',
   chambre_ado: 'Chambre ado',
   balcon_terrasse: 'Balcon / Terrasse',
+  entree: 'Entrée',
+  bureau: 'Bureau',
+  jardin: 'Jardin',
+  // Pièces proposées pour les photos complémentaires
+  facade: 'Façade',
+  vue: 'Vue',
+  piscine: 'Piscine',
+  salle_a_manger: 'Salle à manger',
+  chambre: 'Chambre',
+  garage: 'Garage',
 };
 function nomPiece(code) {
-  if (!code) return null;
+  if (!code || code === 'autre') return null;
   if (NOMS_PIECES[code]) return NOMS_PIECES[code];
   const t = String(code).replace(/_/g, ' ');
   return t.charAt(0).toUpperCase() + t.slice(1);
@@ -71,7 +84,7 @@ const texte = (prop) => prop?.title?.[0]?.plain_text || prop?.rich_text?.[0]?.pl
  * d'« Après » validés diffère (régénération…) : ses « Après » sont montrés seuls,
  * jamais un mauvais avant / après.
  */
-function construireElements(photos) {
+function construireElements(photos, { habite = false } = {}) {
   const parDate = (a, b) => new Date(a.created_time) - new Date(b.created_time);
   const typeDe = (p) => p.properties['Type']?.select?.name;
   const url = (p) => p.properties['URL photo']?.url;
@@ -90,6 +103,19 @@ function construireElements(photos) {
   };
 
   const elements = [];
+  const titreComplement = (c) => nomPiece(c.properties['Pièce']?.select?.name || null);
+
+  // Bien habité : uniquement les photos valorisées, une par une (pas d'avant / après)
+  if (habite) {
+    for (const ap of apres) {
+      const p = piece(ap);
+      const avantPiece = avants.find((x) => piece(x) === p);
+      elements.push({ type: 'photo', titre: nomPiece(p), image: url(ap), mention: mentionPour(avantPiece, p) });
+    }
+    for (const c of complements) elements.push({ type: 'photo', titre: titreComplement(c), image: url(c) });
+    return elements.slice(0, MAX_ELEMENTS);
+  }
+
   const piecesVues = [];
   for (const a of avants) {
     const p = piece(a);
@@ -108,18 +134,32 @@ function construireElements(photos) {
       }));
     }
   }
-  for (const c of complements) elements.push({ type: 'photo', image: url(c) });
+  for (const c of complements) elements.push({ type: 'photo', titre: titreComplement(c), image: url(c) });
   return elements.slice(0, MAX_ELEMENTS);
+}
+
+/** Bien habité ? (particulier : « Type de prestation » ; PRO : « Type de bien ») */
+function estHabite(source, dossier) {
+  const pr = dossier.properties || {};
+  const t = source.type === 'particulier'
+    ? pr['Type de prestation']?.select?.name || ''
+    : pr['Type de bien']?.select?.name || '';
+  return t.toLowerCase().includes('habité');
 }
 
 // ─── Marque, ouverture et fin selon le client ────────────────────────────────
 const OUVERTURE = { lignes: [['Avant / Après', null, 1.3], ['Projection virtuelle', '#786C60', 0.85]] };
+// Bien habité (choix B du 17/12/2026)
+const OUVERTURE_HABITE = { lignes: [['Visite en images', null, 1.3], ['Mise en valeur virtuelle', '#786C60', 0.85]] };
 
 async function habillage(source, dossier) {
+  const habite = estHabite(source, dossier);
+  const ouverture = habite ? OUVERTURE_HABITE : OUVERTURE;
   if (source.type === 'particulier') {
     return {
+      habite,
       marque: { nom: 'Évidence', sousTitre: 'Home Staging', logo: fs.existsSync(LOGO_EVIDENCE) ? fs.readFileSync(LOGO_EVIDENCE) : null },
-      ouverture: OUVERTURE,
+      ouverture,
       fin: { lignes: [['Mettez en valeur votre bien', null, 1.15], ['evidence-homestaging.fr', '#B08D57']], mentionEvidence: false },
       email: dossier.properties['Email']?.email || null,
       nomClient: texte(dossier.properties['Nom du Client']) || 'cher client',
@@ -135,13 +175,14 @@ async function habillage(source, dossier) {
   const emailAgence = sp['Email']?.email || null;
   const site = texte(sp['Site web']) || emailAgence || '';
   const offre = sp['Offre']?.select?.name || 'pro_starter';
+  // Le nom de l'agence est écrit par l'écran lui-même (police élégante, sous le logo)
   const lignes = [];
-  if (logo) lignes.push([nomAgence, null, 1.1]);
   if (tel) lignes.push([tel, '#B08D57']);
   if (site) lignes.push([site, '#B08D57']);
   return {
-    marque: { nom: nomAgence, logo },
-    ouverture: OUVERTURE,
+    habite,
+    marque: { nom: nomAgence, logo, afficherNom: true },
+    ouverture,
     // « Réalisé avec Évidence » : Starter et Business, pas Agency (décision du 21/11/2026)
     fin: { lignes, mentionEvidence: offre !== 'pro_agency' },
     email: emailAgence,
@@ -212,7 +253,7 @@ async function envoyerEmail(source, dossier, h, urls) {
     await axios.post('https://api.resend.com/emails', {
       from: 'Evidence Home Staging <contact@evidence-homestaging.fr>',
       to: h.email,
-      subject: 'Votre vidéo Avant / Après est prête',
+      subject: h.habite ? 'Votre vidéo est prête' : 'Votre vidéo Avant / Après est prête',
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #f8f7f4; padding: 32px;">
           <div style="background: #1a1a1a; padding: 24px; border-radius: 12px; text-align: center; margin-bottom: 24px;">
@@ -220,7 +261,7 @@ async function envoyerEmail(source, dossier, h, urls) {
           </div>
           <div style="background: #fff; border-radius: 12px; padding: 24px;">
             <h2 style="color: #1a1a1a; font-size: 18px;">Bonjour ${h.nomClient},</h2>
-            <p style="color: #555; line-height: 1.6;">Votre vidéo Avant / Après est prête, en deux formats :</p>
+            <p style="color: #555; line-height: 1.6;">Votre vidéo ${h.habite ? '' : 'Avant / Après '}est prête, en deux formats :</p>
             <div style="text-align: center; margin: 20px 0;">
               ${bouton(urls.vertical, 'Format vertical (Instagram, TikTok)')}
               ${bouton(urls.horizontal, 'Format horizontal (annonces)')}
@@ -250,10 +291,10 @@ async function traiterDossier(source, dossier) {
     const photos = await queryAll(source.basePhotos(), {
       filter: { property: source.relation, relation: { contains: dossier.id } },
     });
-    const elements = construireElements(photos);
+    const h = await habillage(source, dossier);
+    const elements = construireElements(photos, { habite: h.habite });
     if (elements.length === 0) throw new Error('aucune image validée pour la vidéo');
 
-    const h = await habillage(source, dossier);
     const prefixe = prefixeVideo(source, dossier);
     const urls = {};
     for (const format of ['vertical', 'horizontal']) {
