@@ -14,6 +14,13 @@
 //    supplémentaires » de la fiche abonnement), valable sans limite de durée.
 // Un projet consomme d'abord les photos incluses du mois, puis le solde.
 // La part prise sur le solde est notée dans « Photos sur supplément » du projet.
+//
+// Vidéo (lot C, décisions du 21/11/2026) :
+//  - 1 vidéo = 1 projet ; 2 / 5 / 10 vidéos par mois calendaire selon l'offre,
+//    non reportées d'un mois sur l'autre ;
+//  - case « Créer la vidéo » ; photos complémentaires possibles (non transformées,
+//    10 photos au total avec celles du projet), NON comptées dans le quota photos ;
+//  - la vidéo est fabriquée par videoJob.js une fois le projet « Livré ».
 const express = require('express');
 const axios = require('axios');
 const crypto = require('crypto');
@@ -49,6 +56,14 @@ const ROOM_TYPES_VIDE = [
   'chambre_enfant', 'chambre_ado', 'balcon_terrasse', 'entree',
 ];
 const ROOM_TYPES_HABITE = Object.keys(roomPromptsHabitesPro);
+
+// Vidéos incluses par mois selon l'offre (non reportées)
+const VIDEOS_PAR_MOIS = {
+  pro_starter: 2,
+  pro_business: 5,
+  pro_agency: 10,
+};
+const MAX_PHOTOS_VIDEO = 10; // photos du projet + photos complémentaires
 
 const FAMILLES_STYLE = ['A', 'B', 'C', 'D', 'E'];
 const ETATS_CUISINE_AVEC_CHOIX = ['CUISINE_EXISTANTE_PRESENTABLE', 'CUISINE_EXISTANTE_DATEE'];
@@ -96,11 +111,13 @@ async function abonnementActif(email) {
   return false;
 }
 
-// Photos INCLUSES déjà utilisées ce mois-ci (mois calendaire) par cet abonnement
-async function photosDuMois(subPageId) {
+// Ce qui a déjà été utilisé ce mois-ci (mois calendaire) par cet abonnement :
+// photos INCLUSES et vidéos (projets avec « Vidéo demandée »)
+async function consommationDuMois(subPageId) {
   const now = new Date();
   const debutMois = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
   let total = 0;
+  let videos = 0;
   let cursor;
   do {
     const res = await axios.post(
@@ -120,18 +137,21 @@ async function photosDuMois(subPageId) {
       const recues = p.properties['Photos reçues']?.number || 0;
       const surSupplement = p.properties['Photos sur supplément']?.number || 0;
       total += Math.max(0, recues - surSupplement);
+      if (p.properties['Vidéo demandée']?.checkbox === true) videos += 1;
     }
     cursor = res.data.has_more ? res.data.next_cursor : undefined;
   } while (cursor);
-  return total;
+  return { photos: total, videos };
 }
 
 async function quotaDe(subPage) {
   const offre = subPage.properties['Offre']?.select?.name || 'pro_starter';
   const inclus = OFFER_PHOTOS_LIMIT[offre] || 0;
   const supplementaires = Math.max(0, subPage.properties['Photos supplémentaires']?.number || 0);
-  const utilisees = await photosDuMois(subPage.id);
+  const conso = await consommationDuMois(subPage.id);
+  const utilisees = conso.photos;
   const inclusRestantes = Math.max(0, inclus - utilisees);
+  const videosIncluses = VIDEOS_PAR_MOIS[offre] || 0;
   return {
     offre,
     inclus,
@@ -141,6 +161,10 @@ async function quotaDe(subPage) {
     restantes: inclusRestantes + supplementaires,
     total: inclus + supplementaires,
     prixPhotoSup: (PRIX_PHOTO_SUP[offre] || PRIX_PHOTO_SUP.pro_starter) / 100,
+    videosIncluses,
+    videosUtilisees: conso.videos,
+    videosRestantes: Math.max(0, videosIncluses - conso.videos),
+    maxPhotosVideo: MAX_PHOTOS_VIDEO,
   };
 }
 
@@ -182,14 +206,37 @@ function erreurPhotos(photos, typeBien) {
   return null;
 }
 
+// Vérifie les photos complémentaires de la vidéo. Retourne null si tout est bon.
+function erreurPhotosVideo(photosVideo, video, nbPhotos) {
+  if (photosVideo === undefined || photosVideo === null) return null;
+  if (!Array.isArray(photosVideo)) return 'Photos complémentaires invalides.';
+  if (photosVideo.length === 0) return null;
+  if (!video) return 'Les photos complémentaires ne sont possibles qu\'avec la vidéo.';
+  const permises = Math.max(0, MAX_PHOTOS_VIDEO - nbPhotos);
+  if (photosVideo.length > permises) {
+    return permises === 0
+      ? `La vidéo compte déjà ${MAX_PHOTOS_VIDEO} photos : retirez les photos complémentaires.`
+      : `Vous pouvez ajouter au plus ${permises} photo(s) complémentaire(s) (${MAX_PHOTOS_VIDEO} photos au total dans la vidéo).`;
+  }
+  const prefixeCloudinary = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/`;
+  for (let i = 0; i < photosVideo.length; i++) {
+    const u = photosVideo[i]?.url;
+    if (typeof u !== 'string' || !u.startsWith(prefixeCloudinary)) return `Photo complémentaire ${i + 1} : photo invalide.`;
+  }
+  return null;
+}
+
 // ─── POST /api/pro/projects/create ──────────────────────────────────────────
 // Corps : { projectName, typeBien: 'vide' | 'habite',
-//           photos: [{ url, roomType, verification?, jeton?, choixCuisine? }] }
+//           photos: [{ url, roomType, verification?, jeton?, choixCuisine? }],
+//           video?: boolean, photosVideo?: [{ url }] }
+// Sans « video » (ancienne version du site), aucune vidéo n'est demandée.
 router.post('/create', async (req, res) => {
   const decoded = verifyToken(req);
   if (!decoded) return res.status(401).json({ error: 'Non authentifié.' });
 
-  const { projectName, typeBien, photos } = req.body || {};
+  const { projectName, typeBien, photos, photosVideo } = req.body || {};
+  const video = req.body?.video === true;
   if (!projectName || !String(projectName).trim()) {
     return res.status(400).json({ error: 'Nom du projet requis.' });
   }
@@ -200,8 +247,9 @@ router.post('/create', async (req, res) => {
     return res.status(400).json({ error: 'Ajoutez au moins une photo.' });
   }
 
-  const erreur = erreurPhotos(photos, typeBien);
+  const erreur = erreurPhotos(photos, typeBien) || erreurPhotosVideo(photosVideo, video, photos.length);
   if (erreur) return res.status(400).json({ error: erreur });
+  const complements = video && Array.isArray(photosVideo) ? photosVideo : [];
 
   try {
     const subPage = await trouverAbonnement(decoded.email);
@@ -217,6 +265,12 @@ router.post('/create', async (req, res) => {
       return res.status(403).json({
         error: `Quota atteint : il vous reste ${restantes} photo(s). Retirez des photos, achetez des photos supplémentaires ou changez d'offre.`,
         restantes,
+      });
+    }
+    if (video && q.videosRestantes <= 0) {
+      return res.status(403).json({
+        error: `Quota vidéo du mois atteint (${q.videosIncluses} vidéo(s) incluse(s) dans votre offre). Décochez « Créer la vidéo » pour envoyer le projet.`,
+        videosRestantes: 0,
       });
     }
     // D'abord les photos incluses du mois, puis le solde de photos supplémentaires
@@ -238,6 +292,7 @@ router.post('/create', async (req, res) => {
           'Photos sur supplément': { number: surSupplement },
           'Type de bien': { select: { name: typeBien === 'habite' ? 'Bien habité' : 'Bien vide' } },
           ...(typeBien === 'vide' ? { 'Famille style': { select: { name: famille } } } : {}),
+          ...(video ? { 'Vidéo demandée': { checkbox: true } } : {}),
         },
       },
       { headers: NOTION_HEADERS }
@@ -284,8 +339,32 @@ router.post('/create', async (req, res) => {
       );
     }
 
-    console.log(`[ProProjects] Projet créé — ${nom} — ${typeBien} — ${photos.length} photo(s)`);
-    res.json({ success: true, restantes: restantes - photos.length });
+    // 3. Photos complémentaires de la vidéo : utilisées telles quelles (pas de
+    //    « Statut génération », donc jamais envoyées au générateur)
+    for (let i = 0; i < complements.length; i++) {
+      await axios.post(
+        'https://api.notion.com/v1/pages',
+        {
+          parent: { database_id: process.env.NOTION_PHOTOS_PRO_DATABASE_ID },
+          properties: {
+            'Titre': { title: [{ text: { content: `${nom} — Complément vidéo ${i + 1}` } }] },
+            'Projet': { relation: [{ id: projetId }] },
+            'Type': { select: { name: 'Complément vidéo' } },
+            'URL photo': { url: complements[i].url },
+            'Statut': { select: { name: 'En attente' } },
+          },
+        },
+        { headers: NOTION_HEADERS }
+      );
+    }
+
+    console.log(`[ProProjects] Projet créé — ${nom} — ${typeBien} — ${photos.length} photo(s)` +
+      (video ? ` — vidéo demandée (${complements.length} complément(s))` : ''));
+    res.json({
+      success: true,
+      restantes: restantes - photos.length,
+      videosRestantes: video ? q.videosRestantes - 1 : q.videosRestantes,
+    });
   } catch (err) {
     console.error('[ProProjects] Erreur création:', err.response?.data || err.message);
     res.status(500).json({ error: 'Erreur lors de la création du projet.' });
@@ -468,6 +547,11 @@ router.get('/:id', async (req, res) => {
       photosReceived: avants.length,
       photosDelivered: paires.length,
       paires,
+      videoDemandee: pp['Vidéo demandée']?.checkbox === true,
+      statutVideo: pp['Statut vidéo']?.select?.name || null,
+      video: pp['Statut vidéo']?.select?.name === 'Prête'
+        ? { verticale: pp['Vidéo verticale']?.url || null, horizontale: pp['Vidéo horizontale']?.url || null }
+        : null,
     });
   } catch (err) {
     console.error('[ProProjects] Erreur détail:', err.response?.data || err.message);
