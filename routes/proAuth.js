@@ -171,7 +171,7 @@ router.get('/me', async (req, res) => {
       const { subscription } = await findCustomerAndActiveSubscription(stripe, email);
       if (subscription) {
         cancelAtPeriodEnd = subscription.cancel_at_period_end;
-        periodEnd = subscription.current_period_end;
+        periodEnd = finDePeriode(subscription);
       }
     } catch (stripeErr) {
       console.error('[ProAuth] Erreur lecture Stripe dans /me:', stripeErr.message);
@@ -452,10 +452,7 @@ router.post('/change-plan', async (req, res) => {
             // 1. Trouver le client Stripe (comparaison insensible à la casse)
     const Stripe = require('stripe');
     const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-    const allCustomers = await stripe.customers.list({ limit: 100 });
-    const matchingCustomers = allCustomers.data.filter(
-      c => c.email && c.email.toLowerCase() === email.toLowerCase()
-    );
+    const matchingCustomers = await clientsStripeParEmail(stripe, email);
 
     if (!matchingCustomers.length) {
       return res.status(404).json({ error: 'Client Stripe non trouvé.' });
@@ -511,24 +508,84 @@ router.post('/change-plan', async (req, res) => {
   }
 });
 // ─── Fonction utilitaire : trouver le client + abonnement actif (insensible à la casse) ──
+// Clients Stripe ayant cet e-mail. On interroge Stripe directement par e-mail
+// (avant : lecture des 100 premiers clients seulement, insuffisant au-delà de 100).
+async function clientsStripeParEmail(stripe, email) {
+  const variantes = [...new Set([email, String(email).toLowerCase()])];
+  const vus = new Map();
+  for (const e of variantes) {
+    const res = await stripe.customers.list({ email: e, limit: 100 });
+    for (const c of res.data) vus.set(c.id, c);
+  }
+  return [...vus.values()];
+}
+
+// Abonnement en cours : payant (« active ») ou essai gratuit (« trialing »)
 async function findCustomerAndActiveSubscription(stripe, email) {
-  const allCustomers = await stripe.customers.list({ limit: 100 });
-  const matchingCustomers = allCustomers.data.filter(
-    c => c.email && c.email.toLowerCase() === email.toLowerCase()
-  );
+  const matchingCustomers = await clientsStripeParEmail(stripe, email);
 
   for (const customer of matchingCustomers) {
     const subs = await stripe.subscriptions.list({
       customer: customer.id,
       limit: 10,
     });
-    const activeSub = subs.data.find(s => s.status === 'active');
+    const activeSub = subs.data.find(s => s.status === 'active' || s.status === 'trialing');
     if (activeSub) {
       return { customer, subscription: activeSub };
     }
   }
   return { customer: null, subscription: null };
 }
+
+// Date de fin de la période en cours (fin d'essai pour un essai gratuit)
+function finDePeriode(sub) {
+  if (sub.status === 'trialing' && sub.trial_end) return sub.trial_end;
+  return sub.current_period_end || sub.items?.data?.[0]?.current_period_end || null;
+}
+
+const NOMS_OFFRES = { pro_starter: 'PRO Starter', pro_business: 'PRO Business', pro_agency: 'PRO Agency' };
+
+async function nomOffre(email) {
+  try {
+    const r = await axios.post(
+      `https://api.notion.com/v1/databases/${process.env.NOTION_PRO_DATABASE_ID}/query`,
+      { filter: { property: 'Email', email: { equals: email } } },
+      { headers: { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' } }
+    );
+    return NOMS_OFFRES[r.data.results[0]?.properties?.['Offre']?.select?.name] || 'PRO';
+  } catch {
+    return 'PRO';
+  }
+}
+
+// E-mail de confirmation (résiliation / annulation de la résiliation). Un échec
+// d'envoi n'empêche jamais l'opération elle-même.
+async function envoyerConfirmationAbonnement(email, sujet, paragraphes) {
+  try {
+    await axios.post('https://api.resend.com/emails', {
+      from: 'Evidence Home Staging <contact@evidence-homestaging.fr>',
+      to: email,
+      subject: sujet,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 32px; background: #f8f7f4;">
+          <div style="background: #1a1a1a; padding: 24px; border-radius: 12px; text-align: center; margin-bottom: 24px;">
+            <h1 style="color: #c8a96e; margin: 0; font-size: 20px;">Evidence Home Staging</h1>
+          </div>
+          <div style="background: #fff; border-radius: 12px; padding: 32px;">
+            <p style="color: #1a1a1a; font-weight: bold; margin-top: 0;">Bonjour,</p>
+            ${paragraphes.map((p) => `<p style="color: #555; line-height: 1.6;">${p}</p>`).join('')}
+            <p style="color: #555; line-height: 1.6;">Votre espace : <a href="${process.env.SITE_URL || 'https://evidence-platform-pied.vercel.app'}/billing" style="color: #b08d57;">Facturation</a></p>
+            <p style="color: #555; line-height: 1.6; margin-bottom: 0;">Cécile et Céline<br/>Evidence Home Staging</p>
+          </div>
+        </div>
+      `,
+    }, { headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' } });
+  } catch (err) {
+    console.error('[ProAuth] E-mail de confirmation non envoyé :', err.response?.data || err.message);
+  }
+}
+
+const dateFr = (secondes) => new Date(secondes * 1000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Paris' });
 
 // ─── POST /api/pro/auth/cancel-subscription ────────────────────────────────
 router.post('/cancel-subscription', async (req, res) => {
@@ -553,13 +610,31 @@ router.post('/cancel-subscription', async (req, res) => {
     const updated = await stripe.subscriptions.update(subscription.id, {
       cancel_at_period_end: true,
     });
+    const fin = finDePeriode(updated);
+    const essai = updated.status === 'trialing';
 
-    console.log(`[ProAuth] Résiliation programmée: ${email} → fin le ${new Date(updated.current_period_end * 1000).toLocaleDateString('fr-FR')}`);
+    console.log(`[ProAuth] Résiliation programmée: ${email} → fin le ${fin ? dateFr(fin) : '?'}`);
+
+    const offre = await nomOffre(email);
+    await envoyerConfirmationAbonnement(
+      email,
+      essai ? 'Confirmation de la fin de votre essai gratuit' : 'Confirmation de la résiliation de votre abonnement',
+      [
+        essai
+          ? `Nous confirmons l'arrêt de votre essai gratuit de l'offre <strong>${offre}</strong>.`
+          : `Nous confirmons la résiliation de votre abonnement <strong>${offre}</strong>.`,
+        fin
+          ? `Vous conservez l'accès à toutes vos fonctionnalités et à vos quotas jusqu'au <strong>${dateFr(fin)}</strong>. ${essai ? 'Aucun paiement ne vous sera demandé.' : 'Aucun nouveau prélèvement ne sera effectué.'}`
+          : `Vous conservez l'accès à toutes vos fonctionnalités jusqu'à la fin de la période en cours. Aucun nouveau prélèvement ne sera effectué.`,
+        "Vos visuels restent téléchargeables depuis votre espace jusqu'à cette date ; pensez à les enregistrer. Les vidéos restent disponibles 6 mois après leur création.",
+        "Vous changez d'avis ? Vous pouvez annuler la résiliation à tout moment avant cette date, depuis la page Facturation de votre espace.",
+      ]
+    );
 
     res.json({
       success: true,
       cancelAtPeriodEnd: true,
-      periodEnd: updated.current_period_end,
+      periodEnd: fin,
     });
   } catch (err) {
     console.error('[ProAuth] Erreur cancel-subscription:', err.response?.data || err.message);
@@ -587,11 +662,18 @@ router.post('/reactivate-subscription', async (req, res) => {
       return res.status(404).json({ error: 'Abonnement actif non trouvé.' });
     }
 
-    await stripe.subscriptions.update(subscription.id, {
+    const reactive = await stripe.subscriptions.update(subscription.id, {
       cancel_at_period_end: false,
     });
 
     console.log(`[ProAuth] Réactivation abonnement: ${email}`);
+
+    const offre = await nomOffre(email);
+    await envoyerConfirmationAbonnement(email, 'Votre abonnement est maintenu', [
+      reactive.status === 'trialing'
+        ? `Bonne nouvelle : votre essai gratuit de l'offre <strong>${offre}</strong> continue.`
+        : `Bonne nouvelle : la résiliation de votre abonnement <strong>${offre}</strong> est annulée. Il se poursuit normalement et sera renouvelé à son échéance.`,
+    ]);
     res.json({ success: true, cancelAtPeriodEnd: false });
   } catch (err) {
     console.error('[ProAuth] Erreur reactivate-subscription:', err.response?.data || err.message);
