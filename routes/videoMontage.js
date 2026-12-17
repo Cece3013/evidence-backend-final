@@ -80,24 +80,34 @@ function chargerPolice() {
   if (!police) police = fontkit.create(fs.readFileSync(CHEMIN_POLICE));
   return police;
 }
+// Police élégante (empattements) pour le nom de l'agence sur les écrans d'ouverture et de fin
+const CHEMIN_POLICE_NOM = path.join(__dirname, '..', 'CormorantGaramond-SemiBold.woff');
+let policeNom = null;
+function chargerPoliceNom() {
+  if (!policeNom) {
+    try { policeNom = fontkit.create(fs.readFileSync(CHEMIN_POLICE_NOM)); } catch (e) { policeNom = chargerPolice(); }
+  }
+  return policeNom;
+}
 
 function echapper(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 /** Largeur d'un texte (px) avec espacement entre lettres. */
-function largeurTexte(texte, taille, espacement = 0) {
-  const f = chargerPolice();
-  const run = f.layout(String(texte));
+// Chiffres alignés sur la ligne (sinon le « 3 » de « 3G Immo » descend sous la ligne)
+const mettreEnForme = (f, texte) => (f === policeNom ? f.layout(String(texte), ['lnum']) : f.layout(String(texte)));
+
+function largeurTexte(texte, taille, espacement = 0, f = chargerPolice()) {
+  const run = mettreEnForme(f, texte);
   const ech = taille / f.unitsPerEm;
   const brut = run.positions.reduce((s, p) => s + p.xAdvance, 0) * ech;
   return brut + espacement * Math.max(0, run.glyphs.length - 1);
 }
 
 /** Tracés SVG d'un texte. align : 'gauche' | 'centre'. y = ligne de base. */
-function texteSVG(texte, taille, couleur, x, y, { align = 'gauche', espacement = 0 } = {}) {
-  const f = chargerPolice();
-  const run = f.layout(String(texte));
+function texteSVG(texte, taille, couleur, x, y, { align = 'gauche', espacement = 0, police: f = chargerPolice() } = {}) {
+  const run = mettreEnForme(f, texte);
   const ech = taille / f.unitsPerEm;
-  const larg = largeurTexte(texte, taille, espacement);
+  const larg = largeurTexte(texte, taille, espacement, f);
   let curseur = align === 'centre' ? x - larg / 2 : x;
   const chemins = run.glyphs.map((g, i) => {
     const pos = run.positions[i];
@@ -111,8 +121,8 @@ function texteSVG(texte, taille, couleur, x, y, { align = 'gauche', espacement =
 }
 
 /** Réduit la taille d'un texte pour qu'il tienne dans la largeur donnée. */
-function tailleAjustee(texte, taille, largeurMax, ratioEspacement = 0) {
-  const l = largeurTexte(texte, taille, Math.round(taille * ratioEspacement));
+function tailleAjustee(texte, taille, largeurMax, ratioEspacement = 0, police = chargerPolice()) {
+  const l = largeurTexte(texte, taille, Math.round(taille * ratioEspacement), police);
   return l <= largeurMax ? taille : Math.floor(taille * largeurMax / l);
 }
 
@@ -234,13 +244,71 @@ async function calquePiece(fmt, marque, titre, etiquette, mention) {
     }
     s += `<rect x="${px.toFixed(1)}" y="${ligneY}" width="${pw.toFixed(1)}" height="${ph}" rx="${ph / 2}" fill="${etiquette.couleur}"/>`;
     s += texteSVG(etiquette.texte, t, COULEURS.creme, px + pw / 2, ligneY + ph / 2 + t * 0.33, { align: 'centre' });
+  } else if (mention) {
+    // Photo seule sans étiquette (bien habité) : la mention légale reste affichée sous la photo
+    const tm = Math.round(fmt.mentionTaille * 1.15);
+    s += texteSVG(mention, tm, COULEURS.gris, fmt.W / 2, b.y + b.h + Math.round(fmt.etiquetteTaille * 1.1) + tm, { align: 'centre' });
   }
   const logos = await logoComposite(marque, fmt, fmt.logoEnteteCentreY, fmt.logoEnteteH, Math.round(fmt.W * 0.4));
   return rendreCalque(fmt, s, logos);
 }
 
 /** Écran d'ouverture ou de fin : grande marque + lignes de texte. */
+/**
+ * Écran d'ouverture / de fin avec le NOM de l'agence mis en valeur (PRO) :
+ * logo (s'il y en a un), nom en lettres à empattements, filet doré, puis les lignes.
+ * Le tout est centré verticalement.
+ */
+async function calqueCarteNom(fmt, marque, lignes, petiteLigne) {
+  const c = fmt.carte;
+  const polNom = chargerPoliceNom();
+  const k = fmt.W / 1080 < fmt.H / 1920 ? fmt.W / 1080 : fmt.H / 1920; // échelle du format
+  const avecLogo = !!marque.logoPng;
+  const vertical = fmt.H > fmt.W;
+  // Hauteurs des blocs
+  let logo = null;
+  if (avecLogo) {
+    const hMax = Math.round(c.logoH * (vertical ? 0.85 : 0.75));
+    const buf = await sharp(marque.logoPng).resize({ width: Math.round(fmt.W * (vertical ? 0.68 : 0.5)), height: hMax, fit: 'inside', withoutEnlargement: false }).png().toBuffer();
+    const m = await sharp(buf).metadata();
+    logo = { buf, w: m.width, h: m.height };
+  }
+  const tNomBase = Math.round(c.marqueTaille * (avecLogo ? 0.78 : 1.05) * (vertical ? 1.15 : 1));
+  const tNom = tailleAjustee(marque.nom, tNomBase, fmt.W * 0.84, 0.02, polNom);
+  const lignesOk = lignes.filter(([t]) => t).map(([texte, couleur, facteur = 1]) => {
+    const t = tailleAjustee(texte, Math.round(c.ligneTaille * facteur * (vertical ? 1.15 : 1)), fmt.W * 0.86);
+    return { texte, couleur, t };
+  });
+  const ecartLogo = Math.round(c.marqueTaille * 0.55);
+  const ecartFilet = Math.round(tNom * 0.45);
+  const hFilet = Math.max(2, Math.round(3 * k));
+  const ecartLignes = Math.round(c.ligneTaille * 1.3);
+  const hLignes = lignesOk.reduce((s, l) => s + l.t, 0) + Math.max(0, lignesOk.length - 1) * Math.round(30 * k);
+  const total = (logo ? logo.h + ecartLogo : 0) + tNom + ecartFilet + hFilet + (lignesOk.length ? ecartLignes + hLignes : 0);
+  let y = Math.round(fmt.H * 0.47 - total / 2);
+
+  const logos = [];
+  if (logo) {
+    logos.push({ input: logo.buf, left: Math.round((fmt.W - logo.w) / 2), top: y });
+    y += logo.h + ecartLogo;
+  }
+  let s = texteSVG(marque.nom, tNom, COULEURS.encre, fmt.W / 2, y + tNom * 0.78, { align: 'centre', espacement: Math.round(tNom * 0.02), police: polNom });
+  y += tNom + ecartFilet;
+  const lFilet = Math.round(fmt.W * (fmt.W > fmt.H ? 0.07 : 0.12));
+  s += `<rect x="${Math.round((fmt.W - lFilet) / 2)}" y="${y}" width="${lFilet}" height="${hFilet}" fill="${COULEURS.or}"/>`;
+  y += hFilet + ecartLignes;
+  for (const l of lignesOk) {
+    s += texteSVG(l.texte, l.t, l.couleur, fmt.W / 2, y + l.t * 0.8, { align: 'centre' });
+    y += l.t + Math.round(30 * k);
+  }
+  if (petiteLigne) {
+    s += texteSVG(petiteLigne, Math.round(c.ligneTaille * 0.62), COULEURS.gris, fmt.W / 2, fmt.H - Math.round(fmt.H * 0.06), { align: 'centre' });
+  }
+  return rendreCalque(fmt, s, logos);
+}
+
 async function calqueCarte(fmt, marque, lignes, petiteLigne) {
+  if (marque.afficherNom) return calqueCarteNom(fmt, marque, lignes, petiteLigne);
   const c = fmt.carte;
   let s = svgMarque(marque, fmt, c.marqueY, c.marqueTaille);
   let y = c.lignesY;
@@ -293,7 +361,7 @@ function melanger(a, b, t, out = Buffer.allocUnsafe(a.length)) {
 
 /** Normalise la marque : logo (Buffer ou URL) converti en PNG. */
 async function preparerMarque(marque = {}) {
-  const m = { nom: marque.nom || 'Évidence', sousTitre: marque.sousTitre ?? null, logoPng: null };
+  const m = { nom: marque.nom || 'Évidence', sousTitre: marque.sousTitre ?? null, logoPng: null, afficherNom: marque.afficherNom === true };
   if (marque.logo) {
     try {
       m.logoPng = await sharp(await chargerImage(marque.logo)).png().toBuffer();
