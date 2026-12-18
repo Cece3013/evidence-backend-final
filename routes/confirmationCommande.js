@@ -7,6 +7,7 @@
 // coché dans Notion et ne refait rien (pas de double email).
 const axios = require('axios');
 const { getPage, patchPage, queryAll } = require('./notionHelpers');
+const { masquerEmail } = require('./masquage');
 
 const SITE_URL = 'https://evidence-platform-pied.vercel.app';
 
@@ -114,7 +115,7 @@ async function confirmerPaiementCommande(session) {
 
     try {
       await envoyerEmailConfirmation(m, isHabite, buildSuiviUrl(m.referenceDossier, m.suiviCode));
-      console.log(`[Confirmation] Email envoyé à ${m.clientEmail}`);
+      console.log(`[Confirmation] Email envoyé à ${masquerEmail(m.clientEmail)} (${m.referenceDossier})`);
     } catch (err) {
       console.error('[Confirmation] Erreur email:', err.response?.data || err.message);
     }
