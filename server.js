@@ -78,6 +78,8 @@ app.use('/api/orders/client', authRouter);
 app.use('/api/pro', proSubscriptionRouter);
 app.use('/api/pro/auth', require('./routes/proAuth'));
 app.use('/api/pro/projects', require('./routes/proProjects'));
+// Visite interactive Évidence (18/12/2026) : page publique /visite/[code] du site
+app.use('/api/visite', require('./routes/visite'));
 const testStagingV1Router = require('./routes/testStagingV1');
 app.use('/api/test-staging-v1', testStagingV1Router);
 
@@ -94,6 +96,7 @@ const { runValidationCheck } = require('./routes/validationJob');
 const { runGenerateurCheck } = require('./routes/generateurJob');
 const { runVideoCheck } = require('./routes/videoJob');
 const { runConservationCheck } = require('./routes/conservationJob');
+const { runVisiteCheck } = require('./routes/visite');
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
@@ -114,6 +117,10 @@ app.listen(PORT, () => {
   // variable Railway PHOTOS_SUPPRESSION n'est pas égale à "active"
   setInterval(runConservationCheck, 6 * 60 * 60 * 1000);
   setTimeout(runConservationCheck, 10 * 60 * 1000);
+  // Visites interactives des dossiers livrés, toutes les 5 minutes (arrêt possible :
+  // variable Railway VISITE_ACTIVE = "false")
+  setInterval(runVisiteCheck, 5 * 60 * 1000);
+  setTimeout(runVisiteCheck, 2 * 60 * 1000);
 });
 
 module.exports = app;
