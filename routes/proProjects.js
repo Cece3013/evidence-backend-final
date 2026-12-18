@@ -72,6 +72,22 @@ const VISITES_PAR_MOIS = {
   pro_agency: 10,
 };
 const TITRE_VISITE_MAX = 80;
+
+// Lien de la visite 3D Matterport de l'agence (18/12/2026) : seuls les liens
+// my.matterport.com/show/?m=<identifiant> sont acceptés, réécrits sous une forme sûre.
+// Renvoie le lien propre, '' pour « aucun lien », ou null s'il est invalide.
+function normaliserMatterport(brut) {
+  const texte = String(brut ?? '').trim();
+  if (!texte) return '';
+  let u;
+  try { u = new URL(texte); } catch { return null; }
+  if (u.protocol !== 'https:' || u.hostname !== 'my.matterport.com') return null;
+  if (!/^\/show\/?$/.test(u.pathname)) return null;
+  const m = u.searchParams.get('m') || '';
+  if (!/^[A-Za-z0-9]{6,30}$/.test(m)) return null;
+  return `https://my.matterport.com/show/?m=${m}`;
+}
+const ERREUR_MATTERPORT = 'Lien Matterport invalide : copiez le lien de partage de votre visite (il commence par https://my.matterport.com/show/?m=).';
 // Pièces proposées pour les photos complémentaires (titre affiché dans la vidéo)
 const PIECES_COMPLEMENT = ['facade', 'jardin', 'balcon_terrasse', 'vue', 'piscine', 'entree', 'salon',
   'salle_a_manger', 'cuisine', 'chambre', 'salle_bain', 'bureau', 'garage', 'autre'];
@@ -283,6 +299,8 @@ async function creerProjetSansRetouche(req, res, decoded) {
   const titreVisite = visite
     ? String(req.body?.titreVisite || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, TITRE_VISITE_MAX)
     : '';
+  const lienMatterport = visite ? normaliserMatterport(req.body?.lienMatterport) : '';
+  if (lienMatterport === null) return res.status(400).json({ error: ERREUR_MATTERPORT });
   if (!projectName || !String(projectName).trim()) {
     return res.status(400).json({ error: 'Nom du projet requis.' });
   }
@@ -332,6 +350,7 @@ async function creerProjetSansRetouche(req, res, decoded) {
           ...(video ? { 'Vidéo demandée': { checkbox: true } } : {}),
           ...(visite ? { 'Visite demandée': { checkbox: true } } : {}),
           ...(visite && titreVisite ? { 'Titre visite': { rich_text: [{ text: { content: titreVisite } }] } } : {}),
+          ...(visite && lienMatterport ? { 'Lien Matterport': { url: lienMatterport } } : {}),
         },
       },
       { headers: NOTION_HEADERS }
@@ -393,6 +412,8 @@ router.post('/create', async (req, res) => {
   const titreVisite = visite
     ? String(req.body?.titreVisite || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, TITRE_VISITE_MAX)
     : '';
+  const lienMatterport = visite ? normaliserMatterport(req.body?.lienMatterport) : '';
+  if (lienMatterport === null) return res.status(400).json({ error: ERREUR_MATTERPORT });
   if (!projectName || !String(projectName).trim()) {
     return res.status(400).json({ error: 'Nom du projet requis.' });
   }
@@ -458,6 +479,7 @@ router.post('/create', async (req, res) => {
           ...(video ? { 'Vidéo demandée': { checkbox: true } } : {}),
           ...(visite ? { 'Visite demandée': { checkbox: true } } : {}),
           ...(visite && titreVisite ? { 'Titre visite': { rich_text: [{ text: { content: titreVisite } }] } } : {}),
+          ...(visite && lienMatterport ? { 'Lien Matterport': { url: lienMatterport } } : {}),
         },
       },
       { headers: NOTION_HEADERS }
@@ -729,6 +751,7 @@ router.get('/:id', async (req, res) => {
       visiteDemandee: pp['Visite demandée']?.checkbox === true,
       titreVisite: (pp['Titre visite']?.rich_text || []).map((t) => t.plain_text).join('') || null,
       visite: lireVisite(pp),
+      lienMatterport: pp['Lien Matterport']?.url || null,
     });
   } catch (err) {
     console.error('[ProProjects] Erreur détail:', err.response?.data || err.message);
@@ -736,6 +759,38 @@ router.get('/:id', async (req, res) => {
   }
 });
 
+// ─── PATCH /api/pro/projects/:id/matterport ─────────────────────────────────
+// Corps : { lien } — ajoute, modifie ou retire ('') le lien Matterport d'un projet
+// avec visite. Souvent le scan est fait après l'envoi des photos.
+router.patch('/:id/matterport', express.json(), async (req, res) => {
+  const decoded = verifyToken(req);
+  if (!decoded) return res.status(401).json({ error: 'Non authentifié.' });
+  const lien = normaliserMatterport(req.body?.lien);
+  if (lien === null) return res.status(400).json({ error: ERREUR_MATTERPORT });
+  try {
+    const subPage = await trouverAbonnement(decoded.email);
+    if (!subPage) return res.status(404).json({ error: 'Abonnement non trouvé.' });
+    const projetRes = await axios.get(`https://api.notion.com/v1/pages/${req.params.id}`, { headers: NOTION_HEADERS });
+    const projet = projetRes.data;
+    const proprietaire = (projet.properties['Nom entreprise']?.relation || []).some((r) => r.id === subPage.id);
+    if (!proprietaire) return res.status(404).json({ error: 'Projet introuvable.' });
+    if (projet.properties['Visite demandée']?.checkbox !== true) {
+      return res.status(400).json({ error: 'Ce projet n\'a pas de visite.' });
+    }
+    await axios.patch(
+      `https://api.notion.com/v1/pages/${projet.id}`,
+      { properties: { 'Lien Matterport': { url: lien || null } } },
+      { headers: NOTION_HEADERS }
+    );
+    require('./visite').viderCache(); // la visite affiche le nouveau lien tout de suite
+    res.json({ success: true, lienMatterport: lien || null });
+  } catch (err) {
+    console.error('[ProProjects] Erreur lien Matterport:', err.response?.data || err.message);
+    res.status(500).json({ error: "Impossible d'enregistrer le lien." });
+  }
+});
+
 module.exports = router;
+module.exports.normaliserMatterport = normaliserMatterport;
 module.exports.ROOM_TYPES_HABITE = ROOM_TYPES_HABITE;
 module.exports.crediterPhotosSupplementaires = crediterPhotosSupplementaires;
