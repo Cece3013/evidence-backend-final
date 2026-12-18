@@ -678,12 +678,23 @@ router.get('/suivi/:reference', async (req, res) => {
       video: props["Statut vidéo"]?.select?.name === 'Prête'
         ? { verticale: props["Vidéo verticale"]?.url || null, horizontale: props["Vidéo horizontale"]?.url || null }
         : null,
+      // Visite interactive (pack Vente accélérée, 18/12/2026) : lien quand elle est créée
+      visite: lireVisiteSuivi(props),
     });
   } catch (err) {
     console.error('[Payments] Erreur suivi:', err.response?.data || err.message);
     res.status(500).json({ error: 'Erreur lors de la récupération de la commande.' });
   }
 });
+
+// Visite interactive d'un dossier particulier : lien et date de fin (6 mois)
+function lireVisiteSuivi(props) {
+  const code = (props["Code visite"]?.rich_text || []).map((t) => t.plain_text).join('');
+  if (!code || props["Rétractation"]?.date?.start) return null;
+  const { lienVisite, finDeVisite, estExpiree } = require('./visite');
+  const date = props["Date visite"]?.date?.start || null;
+  return { url: lienVisite(code), disponibleJusquau: finDeVisite(date), expiree: estExpiree(date) };
+}
 
 // ─── POST /api/payments/create-intent ────────────────────────────────────────────
 // Utilisé par l'application mobile (paiement intégré)
