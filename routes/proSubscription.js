@@ -1,5 +1,6 @@
 const express = require('express');
 const axios = require('axios');
+const { masquerEmail } = require('./masquage');
 const router = express.Router();
 
 // Prix Stripe des abonnements, choisis par le SERVEUR à partir de l'offre
@@ -75,7 +76,7 @@ router.post('/subscribe', async (req, res) => {
   }
 
   try {
-    console.log('[ProSubscription] Nouvelle demande abonnement:', { companyName, offerId, email, essai: essai ? codeSaisi : null });
+    console.log('[ProSubscription] Nouvelle demande abonnement:', { offerId, email: masquerEmail(email), essai: essai ? codeSaisi : null });
 
     // Une seule fiche Notion par email : si elle existe, elle est mise à jour
     // (sauf si un abonnement est déjà en cours, pour éviter de changer d'offre
