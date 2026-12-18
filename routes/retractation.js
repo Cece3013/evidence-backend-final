@@ -69,6 +69,23 @@ async function trouverCommande(reference) {
   }) || null;
 }
 
+/**
+ * Avancement réel de la commande au moment de la rétractation, pour calculer
+ * le montant proportionnel à la part déjà réalisée (remboursement fait à la main).
+ */
+async function avancementCommande(clientId) {
+  const res = await axios.post(
+    `https://api.notion.com/v1/databases/${process.env.NOTION_PHOTOS_DATABASE_ID}/query`,
+    { filter: { property: 'Nom du Client', relation: { contains: clientId } }, page_size: 100 },
+    { headers: notionHeaders() }
+  );
+  const type = (p) => p.properties['Type']?.select?.name;
+  const commandees = res.data.results.filter((p) => type(p) === 'Avant').length;
+  const apres = res.data.results.filter((p) => type(p) === 'Après');
+  const valides = apres.filter((p) => ['Validé', 'Envoyé'].includes(p.properties['Statut']?.select?.name) || p.properties['Validé']?.checkbox === true).length;
+  return { commandees, generees: apres.length, valides };
+}
+
 /** Photos dont la génération n'a pas commencé : passées en « Annulé ». */
 async function annulerGeneration(clientId) {
   const res = await axios.post(
@@ -129,6 +146,16 @@ router.post('/', async (req, res) => {
     const horsDelai = dateCommande && (maintenant - new Date(dateCommande)) > DELAI_JOURS * 24 * 3600 * 1000;
     const livree = props['Statut']?.select?.name === 'Terminé';
 
+    // Avancement mesuré AVANT d'arrêter les travaux
+    let avancement = null;
+    try {
+      avancement = await avancementCommande(commande.id);
+    } catch (err) {
+      console.error('[Retractation] Avancement non calculé :', err.response?.data?.message || err.message);
+    }
+    const isHabite = (props['Type de prestation']?.select?.name || '').toLowerCase().includes('habité');
+    const rapportEnvoye = !!(props['Rapport PDF']?.files?.length || props['Rapport PDF']?.url);
+
     let photosAnnulees = 0;
     if (!dejaDemandee) {
       await axios.patch(`https://api.notion.com/v1/pages/${commande.id}`,
@@ -160,6 +187,9 @@ router.post('/', async (req, res) => {
       `<strong>Le client a exercé son droit de rétractation${dejaDemandee ? ' (nouvelle demande, déjà enregistrée le ' + dateHeureFr(dejaDemandee) + ')' : ''}.</strong>`,
       `Commande : ${refTexte}<br/>Nom : ${echapper(nom)}<br/>E-mail : ${echapper(emailCommande)}<br/>Commandée le : ${dateCommande ? dateHeureFr(dateCommande) : '—'}<br/>Rétractation reçue le : ${dateHeureFr(dejaDemandee || maintenant)}`,
       `État : ${livree ? '<strong>commande déjà livrée</strong>' : 'commande non livrée'}${horsDelai ? ' — <strong>demande reçue après le délai de 14 jours</strong>' : ''}. ${photosAnnulees} photo(s) en attente de génération annulée(s). La livraison, le rapport et la vidéo ne seront plus envoyés automatiquement.`,
+      avancement
+        ? `<strong>Avancement au moment de la rétractation</strong> (${isHabite ? 'bien habité' : 'bien vide'}) : ${avancement.commandees} photo(s) commandée(s), ${avancement.generees} visuel(s) généré(s), dont ${avancement.valides} validé(s) par l'équipe${isHabite ? ` ; rapport PDF ${rapportEnvoye ? '<strong>déjà envoyé</strong>' : 'non envoyé'}` : ''}.<br/>Règle de calcul : montant dû = prix payé × (part réalisée ÷ part commandée). ${avancement.generees === 0 ? '<strong>Aucun visuel réalisé : remboursement intégral.</strong>' : `Part réalisée indicative : ${avancement.generees} / ${avancement.commandees}.`}`
+        : "<strong>Avancement non disponible</strong> : vérifiez la commande dans Notion avant de rembourser.",
       `À faire : rembourser dans Stripe sous ${DELAI_JOURS} jours (en entier, ou déduction faite de la part déjà réalisée).${accuse ? '' : ' <strong>L\'accusé de réception au client n\'a pas pu être envoyé : envoyez-le à la main.</strong>'}`,
     ]).catch((err) => console.error('[Retractation] Alerte non envoyée :', err.response?.data || err.message));
 
