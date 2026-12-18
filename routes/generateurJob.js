@@ -90,6 +90,11 @@ async function traiterSource(source) {
       if (!parentId) throw new Error(`Photo sans fiche liée (${source.relation}).`);
       const parent = await getPage(parentId);
 
+      if (parent.properties['Rétractation']?.date?.start) {
+        await patchPage(photo.id, statut('Annulé'));
+        console.log(`[Generateur] ${source.nom} — photo ${photo.id} : rétractation, génération annulée`);
+        continue;
+      }
       if (!source.autorise(parent)) {
         await patchPage(photo.id, statut('En attente paiement'));
         console.log(`[Generateur] ${source.nom} — photo ${photo.id} : paiement non confirmé, génération annulée`);
