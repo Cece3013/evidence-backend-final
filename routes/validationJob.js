@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { masquerEmail } = require('./masquage');
 
 const NOTION_HEADERS = {
   'Authorization': `Bearer ${process.env.NOTION_API_KEY}`,
@@ -156,7 +157,7 @@ async function sendClientEmail(parentPage, type) {
         'Content-Type': 'application/json',
       },
     });
-    console.log(`[ValidationJob] Email envoyé à ${email}${reference ? ` (${reference})` : ''}`);
+    console.log(`[ValidationJob] Email envoyé à ${masquerEmail(email)}${reference ? ` (${reference})` : ''}`);
   } catch (err) {
     console.error('[ValidationJob] Erreur email:', err.response?.data || err.message);
   }
