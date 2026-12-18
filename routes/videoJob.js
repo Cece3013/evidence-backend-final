@@ -444,7 +444,9 @@ async function runVideoCheck() {
         },
         sorts: [{ timestamp: 'last_edited_time', direction: 'ascending' }],
       });
-      if (aFaire.length > 0) await traiterDossier(source, aFaire[0]);
+      // Rétractation exercée (particuliers) : pas de vidéo
+      const candidats = aFaire.filter((d) => !d.properties['Rétractation']?.date?.start);
+      if (candidats.length > 0) await traiterDossier(source, candidats[0]);
     }
     await nettoyerAnciennesVideos();
   } catch (err) {
