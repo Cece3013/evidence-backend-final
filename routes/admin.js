@@ -4,6 +4,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 const FormData = require('form-data');
 const { genererDossierCommande } = require('./dossierPdf');
+const { masquerEmail } = require('./masquage');
 const router = express.Router();
 
 const ADMIN_KEY = process.env.ADMIN_SECRET_KEY;
@@ -448,7 +449,7 @@ router.post('/send-pdf', requireAdmin, async (req, res) => {
           'Content-Type': 'application/json',
         },
       });
-      console.log('[Admin] Email envoyé à :', clientEmail);
+      console.log(`[Admin] Email envoyé à ${masquerEmail(clientEmail)}${reference ? ` (${reference})` : ''}`);
     }
 
     res.json({ success: true, pdfUrl });
