@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const multer = require('multer');
 const FormData = require('form-data');
+const { masquerEmail } = require('./masquage');
 const router = express.Router();
 
 // Logo de l'agence (affiché sur ses vidéos) : PNG, JPG ou WebP, 5 Mo au plus
@@ -84,7 +85,7 @@ router.post('/send-code', async (req, res) => {
       },
     });
 
-    console.log(`[ProAuth] Code envoyé à ${email}`);
+    console.log(`[ProAuth] Code envoyé à ${masquerEmail(email)}`);
     res.json({ success: true, message: 'Code envoyé.' });
 
   } catch (err) {
@@ -122,7 +123,7 @@ router.post('/verify-code', async (req, res) => {
     { expiresIn: '30d' }
   );
 
-  console.log(`[ProAuth] ✅ Connexion réussie: ${normalizedEmail}`);
+  console.log(`[ProAuth] ✅ Connexion réussie: ${masquerEmail(normalizedEmail)}`);
   res.json({ success: true, token });
 });
 // ─── GET /api/pro/auth/me ──────────────────────────────────────────────────
@@ -500,7 +501,7 @@ router.post('/change-plan', async (req, res) => {
       );
     }
 
-    console.log(`[ProAuth] Changement d'offre: ${email} → ${newOfferId}`);
+    console.log(`[ProAuth] Changement d'offre: ${masquerEmail(email)} → ${newOfferId}`);
     res.json({ success: true });
   } catch (err) {
     console.error('[ProAuth] Erreur change-plan:', err.response?.data || err.message);
@@ -613,7 +614,7 @@ router.post('/cancel-subscription', async (req, res) => {
     const fin = finDePeriode(updated);
     const essai = updated.status === 'trialing';
 
-    console.log(`[ProAuth] Résiliation programmée: ${email} → fin le ${fin ? dateFr(fin) : '?'}`);
+    console.log(`[ProAuth] Résiliation programmée: ${masquerEmail(email)} → fin le ${fin ? dateFr(fin) : '?'}`);
 
     const offre = await nomOffre(email);
     await envoyerConfirmationAbonnement(
@@ -666,7 +667,7 @@ router.post('/reactivate-subscription', async (req, res) => {
       cancel_at_period_end: false,
     });
 
-    console.log(`[ProAuth] Réactivation abonnement: ${email}`);
+    console.log(`[ProAuth] Réactivation abonnement: ${masquerEmail(email)}`);
 
     const offre = await nomOffre(email);
     await envoyerConfirmationAbonnement(email, 'Votre abonnement est maintenu', [
@@ -782,7 +783,7 @@ router.post('/support-request', async (req, res) => {
       }
     );
 
-    console.log(`[ProAuth] Demande de support envoyée: ${email} — ${subject}`);
+    console.log(`[ProAuth] Demande de support envoyée: ${masquerEmail(email)}`);
     res.json({ success: true });
   } catch (err) {
     console.error('[ProAuth] Erreur support-request:', err.response?.data || err.message);
