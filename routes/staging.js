@@ -3,6 +3,7 @@ const express = require('express');
 const axios = require('axios');
 const crypto = require('crypto');
 const { buildPrompt } = require('./prompts');
+const { masquerEmail } = require('./masquage');
 const { Client } = require("@notionhq/client");
 const router = express.Router();
 
@@ -309,7 +310,7 @@ async function processOrder({ photos, clientName, clientEmail, clientPhone, prop
         'Content-Type': 'application/json',
       },
     });
-    console.log(`[Staging] ✅ Email envoyé à ${clientEmail}`);
+    console.log(`[Staging] ✅ Email envoyé à ${masquerEmail(clientEmail)}`);
   } catch (err) {
     console.error('[Staging] ❌ Erreur email:', err.message);
   }
