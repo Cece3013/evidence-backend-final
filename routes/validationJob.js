@@ -201,6 +201,8 @@ async function runValidationCheck() {
     });
 
     for (const client of clients) {
+      // Rétractation exercée : plus aucune livraison automatique
+      if (client.properties['Rétractation']?.date?.start) continue;
       // Bien habité : livraison UNIQUEMENT par le rapport PDF (page admin).
       // Les images générées sont internes : ni email, ni « Terminé » ici.
       const typePrestation = client.properties['Type de prestation']?.select?.name || '';
