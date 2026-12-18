@@ -267,6 +267,115 @@ function erreurPhotosVideo(photosVideo, video, nbPhotos) {
   return null;
 }
 
+// ─── Projet « Photos telles quelles » (18/12/2026) ──────────────────────────
+// Corps : { mode: 'sans_retouche', projectName, photosOriginales: [{ url, piece? }],
+//           video?: boolean, visite?: boolean, titreVisite? }
+// Les photos ne passent pas par l'IA et ne sont PAS décomptées du quota photos :
+// seuls les crédits vidéo et / ou visite sont utilisés. Le projet est créé
+// directement « Livré » : la vidéo et la visite sont fabriquées dans les minutes
+// qui suivent (videoJob, visiteJob), sans validation par l'équipe.
+const MAX_PHOTOS_SANS_RETOUCHE = 20; // la vidéo reprend les 10 premières
+
+async function creerProjetSansRetouche(req, res, decoded) {
+  const { projectName, photosOriginales } = req.body || {};
+  const video = req.body?.video === true;
+  const visite = req.body?.visite === true;
+  const titreVisite = visite
+    ? String(req.body?.titreVisite || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, TITRE_VISITE_MAX)
+    : '';
+  if (!projectName || !String(projectName).trim()) {
+    return res.status(400).json({ error: 'Nom du projet requis.' });
+  }
+  if (!video && !visite) {
+    return res.status(400).json({ error: 'Cochez « Créer la vidéo », « Créer la visite » ou les deux.' });
+  }
+  if (!Array.isArray(photosOriginales) || photosOriginales.length === 0) {
+    return res.status(400).json({ error: 'Ajoutez au moins une photo.' });
+  }
+  if (photosOriginales.length > MAX_PHOTOS_SANS_RETOUCHE) {
+    return res.status(400).json({ error: `${MAX_PHOTOS_SANS_RETOUCHE} photos au maximum par projet.` });
+  }
+  const prefixeCloudinary = `https://res.cloudinary.com/${process.env.CLOUDINARY_CLOUD_NAME}/`;
+  for (let i = 0; i < photosOriginales.length; i++) {
+    const u = photosOriginales[i]?.url;
+    if (typeof u !== 'string' || !u.startsWith(prefixeCloudinary)) return res.status(400).json({ error: `Photo ${i + 1} : photo invalide.` });
+  }
+
+  try {
+    const subPage = await trouverAbonnement(decoded.email);
+    if (!subPage) return res.status(404).json({ error: 'Abonnement non trouvé.' });
+    const etat = await etatAbonnement(decoded.email);
+    if (etat !== 'actif') {
+      return res.status(403).json({ error: messageAccesRefuse(etat), etatAbonnement: etat });
+    }
+    const q = await quotaDe(subPage);
+    if (video && q.videosRestantes <= 0) {
+      return res.status(403).json({ error: `Quota vidéo du mois atteint (${q.videosIncluses} vidéo(s) incluse(s) dans votre offre).`, videosRestantes: 0 });
+    }
+    if (visite && q.visitesRestantes <= 0) {
+      return res.status(403).json({ error: `Quota visite du mois atteint (${q.visitesIncluses} visite(s) incluse(s) dans votre offre).`, visitesRestantes: 0 });
+    }
+
+    const nom = String(projectName).trim();
+    const projetRes = await axios.post(
+      'https://api.notion.com/v1/pages',
+      {
+        parent: { database_id: process.env.NOTION_PRO_PROJECTS_DATABASE_ID },
+        properties: {
+          'Nom du projet': { title: [{ text: { content: nom } }] },
+          'Nom entreprise': { relation: [{ id: subPage.id }] },
+          'Statut': { select: { name: 'Livré' } },
+          'Photos reçues': { number: 0 },
+          'Photos livrées': { number: 0 },
+          'Photos sur supplément': { number: 0 },
+          'Type de bien': { select: { name: 'Sans retouche' } },
+          ...(video ? { 'Vidéo demandée': { checkbox: true } } : {}),
+          ...(visite ? { 'Visite demandée': { checkbox: true } } : {}),
+          ...(visite && titreVisite ? { 'Titre visite': { rich_text: [{ text: { content: titreVisite } }] } } : {}),
+        },
+      },
+      { headers: NOTION_HEADERS }
+    );
+    const projetId = projetRes.data.id;
+
+    // Photos montrées telles quelles (comme les photos complémentaires) :
+    // pas de « Statut génération », donc jamais envoyées au générateur
+    for (let i = 0; i < photosOriginales.length; i++) {
+      const c = photosOriginales[i];
+      const piece = PIECES_COMPLEMENT.includes(c.piece) && c.piece !== 'autre' ? c.piece : null;
+      const properties = {
+        'Titre': { title: [{ text: { content: `${nom} — Photo ${i + 1}` } }] },
+        'Projet': { relation: [{ id: projetId }] },
+        'Type': { select: { name: 'Complément vidéo' } },
+        'URL photo': { url: c.url },
+        'Statut': { select: { name: 'En attente' } },
+      };
+      const parent = { database_id: process.env.NOTION_PHOTOS_PRO_DATABASE_ID };
+      try {
+        await axios.post('https://api.notion.com/v1/pages',
+          { parent, properties: piece ? { ...properties, 'Pièce': { select: { name: piece } } } : properties },
+          { headers: NOTION_HEADERS });
+      } catch (err) {
+        if (!piece || err.response?.status !== 400) throw err;
+        console.error('[ProProjects] Pièce refusée par Notion, photo enregistrée sans pièce:', err.response?.data?.message);
+        await axios.post('https://api.notion.com/v1/pages', { parent, properties }, { headers: NOTION_HEADERS });
+      }
+    }
+
+    console.log(`[ProProjects] Projet sans retouche créé — ${nom} — ${photosOriginales.length} photo(s)` +
+      (video ? ' — vidéo' : '') + (visite ? ' — visite' : ''));
+    res.json({
+      success: true,
+      restantes: q.restantes,
+      videosRestantes: video ? q.videosRestantes - 1 : q.videosRestantes,
+      visitesRestantes: visite ? q.visitesRestantes - 1 : q.visitesRestantes,
+    });
+  } catch (err) {
+    console.error('[ProProjects] Erreur création sans retouche:', err.response?.data || err.message);
+    res.status(500).json({ error: 'Erreur lors de la création du projet.' });
+  }
+}
+
 // ─── POST /api/pro/projects/create ──────────────────────────────────────────
 // Corps : { projectName, typeBien: 'vide' | 'habite',
 //           photos: [{ url, roomType, verification?, jeton?, choixCuisine? }],
@@ -275,6 +384,8 @@ function erreurPhotosVideo(photosVideo, video, nbPhotos) {
 router.post('/create', async (req, res) => {
   const decoded = verifyToken(req);
   if (!decoded) return res.status(401).json({ error: 'Non authentifié.' });
+  // Vidéo et / ou visite avec les photos telles quelles (18/12/2026)
+  if (req.body?.mode === 'sans_retouche') return creerProjetSansRetouche(req, res, decoded);
 
   const { projectName, typeBien, photos, photosVideo } = req.body || {};
   const video = req.body?.video === true;
