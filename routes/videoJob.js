@@ -156,6 +156,9 @@ function estHabite(source, dossier) {
 const OUVERTURE = { lignes: [['Avant / Après', null, 1.3], ['Projection virtuelle', '#786C60', 0.85]] };
 // Bien habité (choix B du 17/12/2026)
 const OUVERTURE_HABITE = { lignes: [['Visite en images', null, 1.3], ['Mise en valeur virtuelle', '#786C60', 0.85]] };
+// Projet « Photos telles quelles » (18/12/2026) : rien n'est transformé, donc ni
+// « Avant / Après » ni mention de projection
+const OUVERTURE_PHOTOS = { lignes: [['Visite en images', null, 1.3]] };
 
 async function habillage(source, dossier) {
   const habite = estHabite(source, dossier);
@@ -260,7 +263,7 @@ async function envoyerEmail(source, dossier, h, urls) {
     await axios.post('https://api.resend.com/emails', {
       from: 'Evidence Home Staging <contact@evidence-homestaging.fr>',
       to: h.email,
-      subject: h.habite ? 'Votre vidéo est prête' : 'Votre vidéo Avant / Après est prête',
+      subject: h.habite || h.sansRetouche ? 'Votre vidéo est prête' : 'Votre vidéo Avant / Après est prête',
       html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #f8f7f4; padding: 32px;">
           <div style="background: #1a1a1a; padding: 24px; border-radius: 12px; text-align: center; margin-bottom: 24px;">
@@ -268,7 +271,7 @@ async function envoyerEmail(source, dossier, h, urls) {
           </div>
           <div style="background: #fff; border-radius: 12px; padding: 24px;">
             <h2 style="color: #1a1a1a; font-size: 18px;">Bonjour ${h.nomClient},</h2>
-            <p style="color: #555; line-height: 1.6;">Votre vidéo ${h.habite ? '' : 'Avant / Après '}est prête, en deux formats :</p>
+            <p style="color: #555; line-height: 1.6;">Votre vidéo ${h.habite || h.sansRetouche ? '' : 'Avant / Après '}est prête, en deux formats :</p>
             <div style="text-align: center; margin: 20px 0;">
               ${bouton(urls.vertical, 'Format vertical (Instagram, TikTok)')}
               ${bouton(urls.horizontal, 'Format horizontal (annonces)')}
@@ -302,6 +305,11 @@ async function traiterDossier(source, dossier) {
     const h = await habillage(source, dossier);
     const elements = construireElements(photos, { habite: h.habite });
     if (elements.length === 0) throw new Error('aucune image validée pour la vidéo');
+    // Aucune image transformée (projet « Photos telles quelles ») : ouverture neutre
+    if (elements.every((e) => e.type === 'photo' && !e.mention)) {
+      h.ouverture = OUVERTURE_PHOTOS;
+      h.sansRetouche = true;
+    }
 
     const prefixe = prefixeVideo(source, dossier);
     const urls = {};
