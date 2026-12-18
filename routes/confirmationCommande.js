@@ -28,6 +28,11 @@ async function envoyerEmailConfirmation(m, isHabite, suiviUrl) {
          </a>
        </div>`
     : '';
+  // Fonction de rétractation en ligne (obligatoire depuis le 19/06/2026)
+  const lienRetractation = `<p style="color: #888; font-size: 12px; line-height: 1.6; text-align: center; margin-top: 24px;">
+       Vous disposez d'un droit de rétractation de 14 jours, dans les conditions prévues par nos conditions générales de vente.<br/>
+       <a href="${SITE_URL}/retractation?reference=${encodeURIComponent(m.referenceDossier || '')}" style="color: #8c6b34;">Se rétracter du contrat ici</a>
+     </p>`;
 
   await axios.post('https://api.resend.com/emails', {
     from: 'Evidence Home Staging <contact@evidence-homestaging.fr>',
@@ -54,6 +59,7 @@ async function envoyerEmailConfirmation(m, isHabite, suiviUrl) {
             Formule : ${m.formulaLabel || ''}<br/>
             Conservez ce lien, il vous permettra de récupérer vos fichiers.
           </p>
+          ${lienRetractation}
         </div>
       </div>
     `,
