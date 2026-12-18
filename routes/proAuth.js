@@ -344,16 +344,69 @@ router.patch('/update', async (req, res) => {
 
     // Accord facultatif pour la communication d'Évidence (réglage séparé, désactivé par défaut)
     if (typeof accordCommunication === 'boolean') {
+      const notionHdr = { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' };
+      const page = subRes.data.results[0].properties || {};
+      const avant = page['Accord communication']?.checkbox === true;
       try {
         await axios.patch(
           `https://api.notion.com/v1/pages/${pageId}`,
           { properties: { 'Accord communication': { checkbox: accordCommunication } } },
-          { headers: { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' } }
+          { headers: notionHdr }
         );
         console.log(`[ProAuth] Accord communication ${accordCommunication ? 'donné' : 'retiré'}: ${masquerEmail(email)}`);
       } catch (err) {
         console.error('[ProAuth] Accord communication non enregistré:', err.response?.data?.message || err.message);
         return res.status(500).json({ error: "Votre choix concernant la communication n'a pas pu être enregistré. Réessayez." });
+      }
+
+      // Preuve : date du dernier changement + historique complet (une ligne par changement,
+      // les précédentes ne sont jamais effacées)
+      if (avant !== accordCommunication) {
+        const maintenant = new Date();
+        try {
+          await axios.patch(
+            `https://api.notion.com/v1/pages/${pageId}`,
+            { properties: { 'Date accord communication': { date: { start: maintenant.toISOString() } } } },
+            { headers: notionHdr }
+          );
+        } catch (err) {
+          console.error('[ProAuth] Date de l\'accord non enregistrée:', err.response?.data?.message || err.message);
+        }
+        try {
+          const ligne = `${maintenant.toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' })} — ${accordCommunication ? 'activé' : 'retiré'}`;
+          const lignes = (page['Historique accord communication']?.rich_text || [])
+            .map((r) => r.plain_text || '').join('').split('\n').filter(Boolean);
+          lignes.push(ligne);
+          // Notion : 100 blocs de texte au plus par champ → on garde les 100 derniers changements
+          const blocs = lignes.slice(-100).map((l) => ({ type: 'text', text: { content: `${l}\n`.slice(0, 2000) } }));
+          await axios.patch(
+            `https://api.notion.com/v1/pages/${pageId}`,
+            { properties: { 'Historique accord communication': { rich_text: blocs } } },
+            { headers: notionHdr }
+          );
+        } catch (err) {
+          console.error('[ProAuth] Historique de l\'accord non enregistré:', err.response?.data?.message || err.message);
+        }
+      }
+
+      // Retrait de l'accord : Évidence est prévenue pour retirer les publications
+      if (avant && !accordCommunication) {
+        const agence = page['Nom entreprise']?.title?.[0]?.plain_text || '(agence)';
+        const echapper = (t) => String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        try {
+          await axios.post('https://api.resend.com/emails', {
+            from: 'Evidence Home Staging <contact@evidence-homestaging.fr>',
+            to: 'contact@evidence-homestaging.fr',
+            subject: `Retrait d'accord communication — ${agence}`,
+            html: `<div style="font-family: Arial, sans-serif; color: #333; line-height: 1.6;">
+              <p><strong>L'agence ${echapper(agence)} (${echapper(email)}) a retiré son accord pour l'utilisation de ses visuels et vidéos dans la communication d'Évidence.</strong></p>
+              <p>Retrait enregistré le ${new Date().toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })}.</p>
+              <p>À faire : ne plus utiliser ses visuels et retirer, dans la mesure du possible, les publications existantes (site, réseaux sociaux).</p>
+            </div>`,
+          }, { headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' } });
+        } catch (err) {
+          console.error('[ProAuth] Alerte de retrait non envoyée:', err.response?.data || err.message);
+        }
       }
     }
 
