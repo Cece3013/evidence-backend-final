@@ -171,6 +171,18 @@ function construirePieces(photos, { habite = false } = {}) {
   return pieces;
 }
 
+function lienMatterportSur(url) {
+  try {
+    const u = new URL(String(url || ''));
+    const m = u.searchParams.get('m') || '';
+    return u.protocol === 'https:' && u.hostname === 'my.matterport.com' && /^[A-Za-z0-9]{6,30}$/.test(m)
+      ? `https://my.matterport.com/show/?m=${m}`
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function marqueDe(source, dossier) {
   if (source.type === 'particulier') {
     return { type: 'evidence', nom: 'Évidence Home Staging', logo: null, telephone: null, site: 'evidence-homestaging.fr' };
@@ -221,6 +233,8 @@ async function contenuVisite(code) {
       marque: await marqueDe(source, dossier),
       pieces: construirePieces(photos, { habite }),
       video,
+      // Visite 3D Matterport de l'agence (lien vérifié à l'enregistrement, revérifié ici)
+      matterport: source.type === 'pro' ? lienMatterportSur(pr['Lien Matterport']?.url) : null,
       disponibleJusquau: finDeVisite(dateVisite),
     },
   };
