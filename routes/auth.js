@@ -2,6 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const { Resend } = require('resend');
+const { masquerEmail } = require('./masquage');
 const resend = new Resend(process.env.RESEND_API_KEY);
 
 // Store codes en mémoire (code + expiration 10 min)
@@ -36,7 +37,7 @@ router.post('/send-code', async (req, res) => {
         </div>
       `,
     });
-    console.log('[Auth] Code envoyé à :', email);
+    console.log(`[Auth] Code envoyé à ${masquerEmail(email)}`);
     res.json({ success: true });
   } catch (err) {
     console.error('[Auth] Erreur envoi code :', err.message);
