@@ -66,6 +66,8 @@ app.use('/api', apiLimiter);
 // Débranchées le 01/10/2026 : /api/ai (ancien système de génération) et
 // /api/test-staging (ancienne page de test) — publiques et plus utilisées.
 app.use('/api/payments', paymentsRouter);
+// Fonction de rétractation en ligne (obligatoire depuis le 19/06/2026)
+app.use('/api/retractation', require('./routes/retractation'));
 const clientAuthRouter = require('./routes/clientAuth');
 app.use('/api', clientAuthRouter);
 app.use('/api/staging', stagingRouter);
