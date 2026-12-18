@@ -190,6 +190,7 @@ router.get('/me', async (req, res) => {
         : 'PRO Agency',
       status: page['Statut']?.select?.name || '—',
       subscriptionDate: page['Date souscription']?.date?.start || '—',
+      accordCommunication: page['Accord communication']?.checkbox === true,
       logo: page['Logo']?.url || null,
       website: page['Site web']?.rich_text?.[0]?.plain_text || '',
       cancelAtPeriodEnd,
@@ -306,7 +307,7 @@ router.patch('/update', async (req, res) => {
   }
 
   const token = authHeader.split(' ')[1];
-  const { companyName, phone, address, siret, website } = req.body;
+  const { companyName, phone, address, siret, website, accordCommunication } = req.body;
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET || 'evidence-secret-temp');
@@ -340,6 +341,21 @@ router.patch('/update', async (req, res) => {
       { properties },
       { headers: { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' } }
     );
+
+    // Accord facultatif pour la communication d'Évidence (réglage séparé, désactivé par défaut)
+    if (typeof accordCommunication === 'boolean') {
+      try {
+        await axios.patch(
+          `https://api.notion.com/v1/pages/${pageId}`,
+          { properties: { 'Accord communication': { checkbox: accordCommunication } } },
+          { headers: { 'Authorization': `Bearer ${process.env.NOTION_API_KEY}`, 'Notion-Version': '2022-06-28', 'Content-Type': 'application/json' } }
+        );
+        console.log(`[ProAuth] Accord communication ${accordCommunication ? 'donné' : 'retiré'}: ${masquerEmail(email)}`);
+      } catch (err) {
+        console.error('[ProAuth] Accord communication non enregistré:', err.response?.data?.message || err.message);
+        return res.status(500).json({ error: "Votre choix concernant la communication n'a pas pu être enregistré. Réessayez." });
+      }
+    }
 
     res.json({ success: true });
 
