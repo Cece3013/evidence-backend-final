@@ -23,6 +23,7 @@
 //  - la vidéo est fabriquée par videoJob.js une fois le projet « Livré ».
 const express = require('express');
 const axios = require('axios');
+const { masquerEmail } = require('./masquage');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const Stripe = require('stripe');
@@ -442,7 +443,7 @@ router.post('/acheter-photos', async (req, res) => {
       },
     });
 
-    console.log(`[ProProjects] Achat photos sup. — ${decoded.email} — ${quantite} photo(s)`);
+    console.log(`[ProProjects] Achat photos sup. — ${masquerEmail(decoded.email)} — ${quantite} photo(s)`);
     res.json({ checkoutUrl: session.url });
   } catch (err) {
     console.error('[ProProjects] Erreur achat photos:', err.response?.data || err.message);
@@ -479,7 +480,7 @@ async function crediterPhotosSupplementaires(session) {
   if (paymentIntentId) {
     await stripe.paymentIntents.update(paymentIntentId, { metadata: { credite: 'oui' } });
   }
-  console.log(`[ProProjects] ${quantite} photo(s) supplémentaire(s) créditée(s) — ${m.email} — solde ${solde + quantite}`);
+  console.log(`[ProProjects] ${quantite} photo(s) supplémentaire(s) créditée(s) — ${masquerEmail(m.email)} — solde ${solde + quantite}`);
   return true;
 }
 
