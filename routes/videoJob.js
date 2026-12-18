@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const axios = require('axios');
+const { masquerEmail } = require('./masquage');
 const FormData = require('form-data');
 const { queryAll, getPage, patchPage } = require('./notionHelpers');
 const { fabriquerVideo, MAX_ELEMENTS, MENTION_AMENAGEMENT } = require('./videoMontage');
@@ -283,7 +284,8 @@ async function envoyerEmail(source, dossier, h, urls) {
     }, {
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
     });
-    console.log(`[VideoJob] Email vidéo envoyé à ${h.email}`);
+    const refLog = dossier.properties['Référence Dossier']?.unique_id;
+    console.log(`[VideoJob] Email vidéo envoyé à ${masquerEmail(h.email)}${refLog ? ` (${refLog.prefix || ''}-${refLog.number})` : ''}`);
   } catch (err) {
     console.error('[VideoJob] Erreur email:', err.response?.data || err.message);
   }
