@@ -337,7 +337,7 @@ function erreurPhotosBienVide(photos, formula, options) {
 // Crée la commande dans Notion, puis redirige vers Stripe Checkout (parcours web)
 router.post('/create-checkout', async (req, res) => {
   try {
-    const { formulaId, options = [], clientEmail, metadata = {}, photos = [], cgvAcceptees, executionImmediate, perteDroitReconnue, photosVideo = [] } = req.body;
+    const { formulaId, options = [], clientEmail, metadata = {}, photos = [], cgvAcceptees, executionImmediate, perteDroitReconnue, accordCommunication, photosVideo = [] } = req.body;
     const formula = FORMULA_PRICES[formulaId];
     if (!formula) {
       return res.status(400).json({ error: 'Formule inconnue.' });
@@ -406,6 +406,18 @@ router.post('/create-checkout', async (req, res) => {
     );
 
     const clientPageId = clientPage.data.id;
+
+    // Accord FACULTATIF pour l'utilisation des visuels dans la communication d'Évidence
+    // (case distincte, non cochée par défaut — 18/12/2026). N'empêche jamais la commande.
+    if (accordCommunication === true) {
+      try {
+        await axios.patch(`https://api.notion.com/v1/pages/${clientPageId}`,
+          { properties: { 'Accord communication': { checkbox: true } } },
+          { headers: NOTION_HEADERS });
+      } catch (err) {
+        console.error('[Payments] Accord communication non enregistré dans Notion :', err.response?.data?.message || err.message);
+      }
+    }
 
     // 2. Référence dossier générée par Notion
     let referenceDossier = orderId;
@@ -515,6 +527,8 @@ router.post('/create-checkout', async (req, res) => {
         cgvAcceptees: new Date().toISOString(),
         executionImmediateDemandee: new Date().toISOString(),
         perteDroitRetractationReconnue: new Date().toISOString(),
+        // Preuve de l'accord facultatif pour la communication (« non » si refusé)
+        accordCommunication: accordCommunication === true ? new Date().toISOString() : 'non',
       },
     });
 
