@@ -298,7 +298,9 @@ router.get('/orders', requireAdmin, async (req, res) => {
         const props = p.properties;
         const paye = props['Paiement réussi']?.checkbox === true;
         const type = props['Type de prestation']?.select?.name || '';
-        return paye && type.toLowerCase().includes('habité');
+        // Rétractation exercée : le rapport ne doit plus être envoyé
+        const retracte = !!props['Rétractation']?.date?.start;
+        return paye && !retracte && type.toLowerCase().includes('habité');
       })
       .map((p) => {
         const props = p.properties;
