@@ -337,7 +337,7 @@ function erreurPhotosBienVide(photos, formula, options) {
 // Crée la commande dans Notion, puis redirige vers Stripe Checkout (parcours web)
 router.post('/create-checkout', async (req, res) => {
   try {
-    const { formulaId, options = [], clientEmail, metadata = {}, photos = [], cgvAcceptees, photosVideo = [] } = req.body;
+    const { formulaId, options = [], clientEmail, metadata = {}, photos = [], cgvAcceptees, executionImmediate, perteDroitReconnue, photosVideo = [] } = req.body;
     const formula = FORMULA_PRICES[formulaId];
     if (!formula) {
       return res.status(400).json({ error: 'Formule inconnue.' });
@@ -346,6 +346,15 @@ router.post('/create-checkout', async (req, res) => {
     // (case cochée sur la page de commande, avant le paiement)
     if (cgvAcceptees !== true) {
       return res.status(400).json({ error: 'Merci d\'accepter les conditions générales de vente.' });
+    }
+    // Demande d'exécution immédiate (2e case, séparée depuis le 18/12/2026).
+    // Absente = ancienne version du site, où elle faisait partie de la case des CGV.
+    if (executionImmediate !== undefined && executionImmediate !== true) {
+      return res.status(400).json({ error: 'Merci de cocher la demande de démarrage immédiat de la prestation.' });
+    }
+    // Reconnaissance distincte de la perte du droit de rétractation après exécution complète (3e case)
+    if (perteDroitReconnue !== undefined && perteDroitReconnue !== true) {
+      return res.status(400).json({ error: 'Merci de cocher la case concernant votre droit de rétractation.' });
     }
 
     const orderId = `ORD-${uuidv4().split('-')[0].toUpperCase()}`;
@@ -504,6 +513,8 @@ router.post('/create-checkout', async (req, res) => {
         suiviCode,
         // Preuve de l'acceptation des CGV, conservée dans Stripe
         cgvAcceptees: new Date().toISOString(),
+        executionImmediateDemandee: new Date().toISOString(),
+        perteDroitRetractationReconnue: new Date().toISOString(),
       },
     });
 
