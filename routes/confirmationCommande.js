@@ -61,7 +61,10 @@ function blocDeclarations(m) {
      </div>`;
 }
 
-async function envoyerEmailConfirmation(m, isHabite, suiviUrl) {
+async function envoyerEmailConfirmation(m, isHabite, suiviUrl, montantCentimes) {
+  const montant = Number.isFinite(montantCentimes)
+    ? (montantCentimes / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' })
+    : null;
   const boutonSuivi = suiviUrl
     ? `<div style="text-align: center; margin: 28px 0;">
          <a href="${suiviUrl}" style="background: #b88a44; color: #fff; text-decoration: none; padding: 14px 28px; border-radius: 8px; display: inline-block; font-size: 14px;">
@@ -71,7 +74,8 @@ async function envoyerEmailConfirmation(m, isHabite, suiviUrl) {
     : '';
   // Fonction de rétractation en ligne (obligatoire depuis le 19/06/2026)
   const lienRetractation = `<p style="color: #888; font-size: 12px; line-height: 1.6; text-align: center; margin-top: 24px;">
-       Vous disposez d'un droit de rétractation de 14 jours, dans les conditions prévues par nos conditions générales de vente.<br/>
+       Vous pouvez vous rétracter jusqu'à la livraison de vos ${isHabite ? 'livrables' : 'visuels'}, dans le délai de 14 jours et les conditions prévues par nos conditions générales de vente.
+       En cas de rétractation avant la livraison, le montant correspondant à la part déjà réalisée reste dû et le solde vous est remboursé sous 14 jours.<br/>
        <a href="${SITE_URL}/retractation?reference=${encodeURIComponent(m.referenceDossier || '')}" style="color: #8c6b34;">Se rétracter du contrat ici</a>
      </p>`;
 
@@ -98,6 +102,7 @@ async function envoyerEmailConfirmation(m, isHabite, suiviUrl) {
           <p style="color: #888; font-size: 12px; margin-top: 24px;">
             Référence : ${m.referenceDossier}<br/>
             Formule : ${m.formulaLabel || ''}<br/>
+            ${montant ? `Montant payé : ${montant}<br/>` : ''}
             Conservez ce lien, il vous permettra de récupérer vos fichiers.
           </p>
           ${blocDeclarations(m)}
@@ -146,7 +151,7 @@ async function confirmerPaiementCommande(session) {
     // 1. D'ABORD l'e-mail de confirmation (commande + déclarations cochées, sur support
     //    durable), AVANT tout démarrage de la prestation (18/12/2026).
     try {
-      await envoyerEmailConfirmation(m, isHabite, buildSuiviUrl(m.referenceDossier, m.suiviCode));
+      await envoyerEmailConfirmation(m, isHabite, buildSuiviUrl(m.referenceDossier, m.suiviCode), session.amount_total);
       console.log(`[Confirmation] Email envoyé à ${masquerEmail(m.clientEmail)} (${m.referenceDossier})`);
     } catch (err) {
       console.error('[Confirmation] Erreur email:', err.response?.data || err.message);
