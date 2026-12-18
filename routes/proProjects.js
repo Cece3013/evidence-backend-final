@@ -65,6 +65,13 @@ const VIDEOS_PAR_MOIS = {
   pro_agency: 10,
 };
 const MAX_PHOTOS_VIDEO = 10; // photos du projet + photos complémentaires
+// Visites interactives incluses par mois (18/12/2026) : compteur séparé des vidéos
+const VISITES_PAR_MOIS = {
+  pro_starter: 2,
+  pro_business: 5,
+  pro_agency: 10,
+};
+const TITRE_VISITE_MAX = 80;
 // Pièces proposées pour les photos complémentaires (titre affiché dans la vidéo)
 const PIECES_COMPLEMENT = ['facade', 'jardin', 'balcon_terrasse', 'vue', 'piscine', 'entree', 'salon',
   'salle_a_manger', 'cuisine', 'chambre', 'salle_bain', 'bureau', 'garage', 'autre'];
@@ -132,12 +139,13 @@ function messageAccesRefuse(etat) {
 }
 
 // Ce qui a déjà été utilisé ce mois-ci (mois calendaire) par cet abonnement :
-// photos INCLUSES et vidéos (projets avec « Vidéo demandée »)
+// photos INCLUSES, vidéos (« Vidéo demandée ») et visites (« Visite demandée »)
 async function consommationDuMois(subPageId) {
   const now = new Date();
   const debutMois = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
   let total = 0;
   let videos = 0;
+  let visites = 0;
   let cursor;
   do {
     const res = await axios.post(
@@ -158,10 +166,11 @@ async function consommationDuMois(subPageId) {
       const surSupplement = p.properties['Photos sur supplément']?.number || 0;
       total += Math.max(0, recues - surSupplement);
       if (p.properties['Vidéo demandée']?.checkbox === true) videos += 1;
+      if (p.properties['Visite demandée']?.checkbox === true) visites += 1;
     }
     cursor = res.data.has_more ? res.data.next_cursor : undefined;
   } while (cursor);
-  return { photos: total, videos };
+  return { photos: total, videos, visites };
 }
 
 async function quotaDe(subPage) {
@@ -185,7 +194,19 @@ async function quotaDe(subPage) {
     videosUtilisees: conso.videos,
     videosRestantes: Math.max(0, videosIncluses - conso.videos),
     maxPhotosVideo: MAX_PHOTOS_VIDEO,
+    visitesIncluses: VISITES_PAR_MOIS[offre] || 0,
+    visitesUtilisees: conso.visites,
+    visitesRestantes: Math.max(0, (VISITES_PAR_MOIS[offre] || 0) - conso.visites),
   };
+}
+
+// Visite interactive du projet : lien, date de fin (6 mois) et expiration
+function lireVisite(pp) {
+  const code = (pp['Code visite']?.rich_text || []).map((t) => t.plain_text).join('');
+  if (!code) return null;
+  const { finDeVisite, estExpiree } = require('./visite');
+  const date = pp['Date visite']?.date?.start || null;
+  return { url: `${SITE_URL}/visite/${code}`, disponibleJusquau: finDeVisite(date), expiree: estExpiree(date) };
 }
 
 // ─── GET /api/pro/projects/quota ────────────────────────────────────────────
@@ -257,6 +278,10 @@ router.post('/create', async (req, res) => {
 
   const { projectName, typeBien, photos, photosVideo } = req.body || {};
   const video = req.body?.video === true;
+  const visite = req.body?.visite === true;
+  const titreVisite = visite
+    ? String(req.body?.titreVisite || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, TITRE_VISITE_MAX)
+    : '';
   if (!projectName || !String(projectName).trim()) {
     return res.status(400).json({ error: 'Nom du projet requis.' });
   }
@@ -294,6 +319,12 @@ router.post('/create', async (req, res) => {
         videosRestantes: 0,
       });
     }
+    if (visite && q.visitesRestantes <= 0) {
+      return res.status(403).json({
+        error: `Quota visite du mois atteint (${q.visitesIncluses} visite(s) incluse(s) dans votre offre). Décochez « Créer la visite » pour envoyer le projet.`,
+        visitesRestantes: 0,
+      });
+    }
     // D'abord les photos incluses du mois, puis le solde de photos supplémentaires
     const surSupplement = Math.max(0, photos.length - q.inclusRestantes);
 
@@ -314,6 +345,8 @@ router.post('/create', async (req, res) => {
           'Type de bien': { select: { name: typeBien === 'habite' ? 'Bien habité' : 'Bien vide' } },
           ...(typeBien === 'vide' ? { 'Famille style': { select: { name: famille } } } : {}),
           ...(video ? { 'Vidéo demandée': { checkbox: true } } : {}),
+          ...(visite ? { 'Visite demandée': { checkbox: true } } : {}),
+          ...(visite && titreVisite ? { 'Titre visite': { rich_text: [{ text: { content: titreVisite } }] } } : {}),
         },
       },
       { headers: NOTION_HEADERS }
@@ -386,11 +419,13 @@ router.post('/create', async (req, res) => {
     }
 
     console.log(`[ProProjects] Projet créé — ${nom} — ${typeBien} — ${photos.length} photo(s)` +
-      (video ? ` — vidéo demandée (${complements.length} complément(s))` : ''));
+      (video ? ` — vidéo demandée (${complements.length} complément(s))` : '') +
+      (visite ? ' — visite demandée' : ''));
     res.json({
       success: true,
       restantes: restantes - photos.length,
       videosRestantes: video ? q.videosRestantes - 1 : q.videosRestantes,
+      visitesRestantes: visite ? q.visitesRestantes - 1 : q.visitesRestantes,
     });
   } catch (err) {
     console.error('[ProProjects] Erreur création:', err.response?.data || err.message);
@@ -580,6 +615,9 @@ router.get('/:id', async (req, res) => {
       video: pp['Statut vidéo']?.select?.name === 'Prête'
         ? { verticale: pp['Vidéo verticale']?.url || null, horizontale: pp['Vidéo horizontale']?.url || null }
         : null,
+      visiteDemandee: pp['Visite demandée']?.checkbox === true,
+      titreVisite: (pp['Titre visite']?.rich_text || []).map((t) => t.plain_text).join('') || null,
+      visite: lireVisite(pp),
     });
   } catch (err) {
     console.error('[ProProjects] Erreur détail:', err.response?.data || err.message);
